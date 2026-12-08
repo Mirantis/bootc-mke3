@@ -8,6 +8,7 @@
 #   S1  the client certificates of two workers are swapped
 # Usage: AMI=ami-... batch1.sh [scenario names...]      (default: all)
 # The script delivers the current scripts and units in the user-data (override-userdata.py), so the AMI needs no rebuild.
+# With IMAGE_HAS_SCRIPTS=1 the AMI has the current scripts and units, and the user-data holds only the input files.
 # It leaves the instances running. Run teardown.sh afterwards.
 set -uo pipefail
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-east-2}"
@@ -69,7 +70,7 @@ gen() {
 }
 override() { # S [extra bootcmd args]
   local s=$1; shift
-  "$HERE/override-userdata.py" "$UNITS_DIR" "$EP/files" "$OUT/$s/boot.cloud-config.yaml" "$OUT/$s/w1.cloud-config.yaml" "$OUT/$s/w2.cloud-config.yaml" "$@" >/dev/null
+  "$HERE/override-userdata.py" "$UNITS_DIR" "$EP/files" "$OUT/$s/boot.cloud-config.yaml" "$OUT/$s/w1.cloud-config.yaml" "$OUT/$s/w2.cloud-config.yaml" "$@" ${IMAGE_HAS_SCRIPTS:+--image} >/dev/null
   local f; for f in boot w1 w2; do [ "$(wc -c < "$OUT/$s/$f.cloud-config.yaml")" -lt 16000 ] || { echo "user-data of $s/$f is too large"; return 1; }; done
 }
 
@@ -112,10 +113,11 @@ scenario_B2() {
 scenario_W2() {
   # w2 joins first and stops. w1 starts when w2 stops. The controller must not wait for the worker that is down.
   # JOIN_GRACE is long, so that the controller still waits when w2 stops and when w1 joins.
-  local s=3 sg; sg=$(mk_sg W2); gen $s MIN_NODES=2 JOIN_GRACE=300 JOIN_WINDOW=2400 || return 1; override $s || return 1
+  # W2_STOP (seconds after the launch) must be later than the time that w2 needs to join. Set W2_STOP=420 and W2_GRACE=420 on a slow AMI.
+  local s=3 sg; sg=$(mk_sg W2); gen $s MIN_NODES=2 JOIN_GRACE="${W2_GRACE:-300}" JOIN_WINDOW=2400 || return 1; override $s || return 1
   T0=$(date +%s); launch $s boot m6a.2xlarge 172.31.$s.10 "$sg" "$OUT/$s/boot.cloud-config.yaml" >/dev/null; launch $s w2 c6a.xlarge 172.31.$s.12 "$sg" "$OUT/$s/w2.cloud-config.yaml" >/dev/null
   log "W2: boot and w2 launched"
-  sleep_until 270; aws ec2 stop-instances --instance-ids "$(iid $s w2)" >/dev/null; log "W2: w2 stopped"
+  sleep_until "${W2_STOP:-270}"; aws ec2 stop-instances --instance-ids "$(iid $s w2)" >/dev/null; log "W2: w2 stopped"
   launch $s w1 c6a.xlarge 172.31.$s.11 "$sg" "$OUT/$s/w1.cloud-config.yaml" >/dev/null; log "W2: w1 launched"
   wait_for_log $s boot 'endpoint-install: (done|ERROR)' 1800; console $s w1 >/dev/null; console $s w2 >/dev/null
   sleep 60; final_check $s "final"

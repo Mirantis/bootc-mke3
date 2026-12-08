@@ -28,6 +28,8 @@ In `controller-faults.sh`, a stub of `systemctl`, `docker` and `curl` replaces w
 
 ```sh
 AMI=ami-... tests/aws/batch1.sh B2 N1 W2 S1
+IMAGE_HAS_SCRIPTS=1 AMI=ami-... tests/aws/batch1.sh      # the AMI has the current scripts: the user-data has only the input files
+W2_STOP=420 W2_GRACE=420 IMAGE_HAS_SCRIPTS=1 AMI=ami-... tests/aws/batch1.sh W2   # on a slow AMI
 tests/aws/teardown.sh
 ```
 
@@ -41,6 +43,21 @@ tests/aws/teardown.sh
 | S1 | The client certificates of two workers are swapped | The endpoint refuses both (403). |
 
 The scenarios use the AWS tag `Purpose=PRODENG-3891-poc`. `teardown.sh` removes every instance with this tag and every security group with this tag.
+
+## Results on a built image
+
+AMI `ami-0cc9fc4a8ea393e32` (dev build 20261208-106) has the scripts and units of the branch `PRODENG-3894`. The user-data has only certificates, keys and input files (`IMAGE_HAS_SCRIPTS=1`).
+
+| Scenario | Result |
+|---|---|
+| B1 | Pass. The controller started again after each reboot of the bootstrap node, and did not run `swarm init` again. The cluster had 1 manager and 2 ready workers after both reboots. |
+| B2 | Pass. The controller found the interrupted install, checked MKE, and logged `done`. MKE had 2 ready workers. |
+| W2 | Pass on the second run. The worker stopped after it joined. The controller continued with 2 healthy nodes, removed the worker that was down, installed MKE, and logged `done`. |
+| W8 | Pass. The worker logged the error for a node in another swarm. The install continued without it. |
+| N1 | Pass. The install continued with 2 nodes. The blocked worker kept trying, and it logged no state error. |
+| S1 | Pass. The endpoint refused both swapped certificates. The install continued with the bootstrap node only. |
+
+The first W2 run did not test the removal of a worker that is down. The AMI booted slower than the fixed delay, and the worker stopped before it joined. That is why `W2_STOP` and `W2_GRACE` exist.
 
 ## Defects that the tests found
 

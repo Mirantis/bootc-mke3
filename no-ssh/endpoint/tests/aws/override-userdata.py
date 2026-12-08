@@ -11,6 +11,7 @@ The units dir is bootc/mke3/static of bootc-mirantis. The scripts dir is endpoin
 import base64, gzip, os, sys, yaml
 
 units_dir, scripts_dir = sys.argv[1], sys.argv[2]
+image_mode = '--image' in sys.argv  # the image has the current scripts and units: add only the extra commands
 files = [a for a in sys.argv[3:] if not a.startswith('--')]
 extra = {}
 for a in sys.argv[3:]:
@@ -36,18 +37,19 @@ for f in files:
     is_join = any(p.startswith('/etc/mke3/join-client/') for p in paths)
     need = ['endpoint-install', 'join-handler'] if is_boot else ['endpoint-join'] if is_join else []
     units = ['mke3-endpoint-install.service', 'mke3-join-api.service'] if is_boot else ['mke3-endpoint-join.service'] if is_join else []
-    for s in need:
+    for s in ([] if image_mode else need):
         data = open(os.path.join(scripts_dir, SCRIPTS[s]), 'rb').read()
         y['write_files'].append(dict(path='/etc/mke3/bin/' + s, permissions='0755', owner='root:root',
                                      encoding='gz+b64', content=gz64(data)))
     boot = ['systemctl disable --now firewalld']
-    for u in units:
+    for u in ([] if image_mode else units):
         boot.append("echo %s | base64 -d | gunzip > /etc/systemd/system/%s" % (gz64(unit_text(u).encode()), u))
     if name in extra:
         boot.append(extra[name])
     boot.append('systemctl daemon-reload')
     y['bootcmd'] = boot
-    y.pop('runcmd', None)
+    if not image_mode:
+        y.pop('runcmd', None)
     out = '#cloud-config\n' + yaml.safe_dump(y, width=10**9)
     open(f, 'w').write(out)
     print('%s: %d bytes' % (f, len(out.encode())))
