@@ -14,6 +14,8 @@
 #                 The value must be at least the number of managers plus one.
 #   JOIN_GRACE    seconds without a new node before the install continues with MIN_NODES (default 300)
 #   EXTRA_ALLOW   more allow-file lines with the role "test", for tests only
+#   INSTALL_ENV_EXTRA, JOIN_ENV_EXTRA  more lines for install.env (bootstrap node) and join.env (other nodes).
+#                 Use them to set the tuning variables of the scripts, for example PING_TIMEOUT or JOIN_RETRIES.
 #   IMAGE_UNITS   1: the image ships the scripts and units (bootc-mirantis, PRODENG-3891).
 #                 The user-data then holds only certificates, keys and env files.
 #                 0 (default): the user-data also holds the scripts and the units.
@@ -29,19 +31,25 @@ WORKER_CERT="${WORKER_CERT:-per-node}"
 MAX_FETCH="${MAX_FETCH:-5}"
 JOIN_WINDOW="${JOIN_WINDOW:-3600}"
 EXTRA_ALLOW="${EXTRA_ALLOW:-}"
+INSTALL_ENV_EXTRA="${INSTALL_ENV_EXTRA:-}"
+JOIN_ENV_EXTRA="${JOIN_ENV_EXTRA:-}"
 IMAGE_UNITS="${IMAGE_UNITS:-0}"
 case "$IMAGE_UNITS" in 0|1) ;; *) echo "ERROR: IMAGE_UNITS must be 0 or 1" >&2; exit 1 ;; esac
 case "$WORKER_CERT" in per-node|shared) ;; *) echo "ERROR: WORKER_CERT must be per-node or shared" >&2; exit 1 ;; esac
 gen_parse_nodes
 managers=0
 for i in "${!names[@]}"; do
-  [[ "${ips[$i]}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "ERROR: '${ips[$i]}' of ${names[$i]} is not an IPv4 address" >&2; exit 1; }
   if [ "${roles[$i]}" = manager ]; then managers=$(( managers + 1 )); fi
 done
 MIN_NODES="${MIN_NODES:-${#names[@]}}"
 JOIN_GRACE="${JOIN_GRACE:-300}"
-[[ "$MIN_NODES" =~ ^[0-9]+$ ]] && [ "$MIN_NODES" -ge $(( managers + 1 )) ] && [ "$MIN_NODES" -le "${#names[@]}" ] ||
-  { echo "ERROR: MIN_NODES must be between $(( managers + 1 )) (managers plus the bootstrap node) and ${#names[@]} (all nodes)" >&2; exit 1; }
+gen_check_number MIN_NODES "$MIN_NODES" $(( managers + 1 )) "${#names[@]}" ||
+  { echo "ERROR: MIN_NODES is the number of nodes (with the bootstrap node) that must join: from $(( managers + 1 )) (the managers) to ${#names[@]} (all nodes)" >&2; exit 1; }
+gen_check_number JOIN_GRACE "$JOIN_GRACE" 1 86400 || exit 1
+gen_check_number JOIN_WINDOW "$JOIN_WINDOW" 60 86400 || exit 1
+gen_check_number MAX_FETCH "$MAX_FETCH" 1 1000 || exit 1
+[ $(( CERT_DAYS * 86400 )) -gt "$JOIN_WINDOW" ] ||
+  { echo "ERROR: CERT_DAYS ($CERT_DAYS) is shorter than JOIN_WINDOW ($JOIN_WINDOW seconds)" >&2; exit 1; }
 gen_ca
 
 # The bootstrap node has the server key. The other nodes have client keys.
@@ -78,6 +86,7 @@ printf '%s=%q\n' BOOTSTRAP_IP "$BOOTSTRAP_IP" REMOTE_PORT "$REMOTE_PORT" > "$WOR
   printf '%s=%q\n' BOOTSTRAP_IP "$BOOTSTRAP_IP" REMOTE_PORT "$REMOTE_PORT" \
     EXPECTED_NODES "${#names[@]}" MIN_NODES "$MIN_NODES" JOIN_GRACE "$JOIN_GRACE" JOIN_TIMEOUT "$JOIN_WINDOW" \
     MKE_URL "$MKE_URL" ADMIN_USER "$ADMIN_USER" ADMIN_PASS "$ADMIN_PASS" MKE_FLAGS "$MKE_FLAGS"
+  [ -z "$INSTALL_ENV_EXTRA" ] || printf '%s\n' "$INSTALL_ENV_EXTRA"
 } > "$WORK/install.env"
 sed "s/@JOIN_WINDOW@/$JOIN_WINDOW/" "$HERE/files/mke3-join-api.service" > "$WORK/mke3-join-api.service"
 # The POC copy of the unit sets RuntimeMaxSec from the generator. The image unit gets it from the controller.
@@ -105,6 +114,7 @@ for i in "${!names[@]}"; do
       if [ "$WORKER_CERT" = shared ] && [ "${roles[$i]}" = worker ]; then prefix="$OUT/ca/workers"; else prefix="$OUT/ca/$name"; fi
       printf 'BOOTSTRAP_IP=%q\nREMOTE_PORT=%q\nNODE_IP=%q\nTLS_DIR=/etc/mke3/join-client/tls\n' \
         "$BOOTSTRAP_IP" "$REMOTE_PORT" "${ips[$i]}" > "$WORK/join.env"
+      [ -z "$JOIN_ENV_EXTRA" ] || printf '%s\n' "$JOIN_ENV_EXTRA" >> "$WORK/join.env"
       gen_entry /etc/mke3/join-client/tls/ca.pem 0644 "$OUT/ca/ca.pem"
       gen_entry /etc/mke3/join-client/tls/client-cert.pem 0644 "$prefix-cert.pem"
       gen_entry /etc/mke3/join-client/tls/client-key.pem 0600 "$prefix-key.pem"

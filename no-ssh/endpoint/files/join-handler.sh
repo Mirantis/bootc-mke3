@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# POC (endpoint design): handler of mke3-join-api.service.
+# mke3-join-handler: handler of mke3-join-api.service.
 # socat runs this script for each TLS connection. socat has already checked that
 # the client certificate has the signature of the install CA.
 # The script serves one request: GET /v1/worker-token?addr=<IPv4>
@@ -62,14 +62,25 @@ if [ "$allowed" -ne 1 ] || [ "$addr" != "$src" ]; then
 fi
 
 # Count and record the request. The lock stops two handlers from racing.
+# The handler serves the token only when it can record the request. If it cannot
+# write the state directory (for example, the disk is full), it answers 500.
+if ! : 2>/dev/null >> "$STATE/lock"; then
+  log "cn=$cn src=$src: 500 cannot write the state directory"
+  respond 500 "Internal Server Error" "error"; exit 0
+fi
 exec 9>>"$STATE/lock"
 flock 9
-used=$(grep -c "^[0-9]* $cn " "$LEDGER" 2>/dev/null || true)
-if [ "${used:-0}" -ge "$max" ]; then
+# The count compares the whole common name. A pattern would also match other names (a.b and axb).
+used=$(awk -v cn="$cn" '$2 == cn { n++ } END { print n + 0 }' "$LEDGER" 2>/dev/null || true)
+used=${used:-0}
+if [ "$used" -ge "$max" ]; then
   log "cn=$cn src=$src: 403 limit of $max requests reached"
   respond 403 "Forbidden" "forbidden"; exit 0
 fi
-printf '%s %s %s %s %s\n' "$(date +%s)" "$cn" "$src" "$addr" "$role" >> "$LEDGER"
+if ! printf '%s %s %s %s %s\n' "$(date +%s)" "$cn" "$src" "$addr" "$role" >> "$LEDGER" 2>/dev/null; then
+  log "cn=$cn src=$src: 500 cannot write the ledger"
+  respond 500 "Internal Server Error" "error"; exit 0
+fi
 flock -u 9
 
 log "cn=$cn src=$src addr=$addr role=$role: 200 token served ($((used + 1))/$max)"

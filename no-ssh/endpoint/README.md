@@ -68,6 +68,28 @@ Every `REPORT_INTERVAL` seconds (default 60) the controller logs the number of j
 
 The controller also logs the nodes that are in the swarm but not healthy. When the install continues without nodes, the controller logs the same list with a warning.
 
+## Exit codes and behavior on failure
+
+| Script | Exit code | Meaning | Restart by the unit |
+|---|---|---|---|
+| Controller | 64 | `mirantis/ucp install` failed. | No |
+| Controller | 65 | The swarm has more nodes than expected, or a node joined that the endpoint never served. | No |
+| Controller | 67 | Too few nodes are healthy, or a promoted manager did not become healthy. | No |
+| Controller | 68 | The MKE install was interrupted, and MKE does not answer or is not complete. | No |
+| Join client | 66 | The endpoint denied the request (403). | No |
+| Join client | 69 | The node is in another swarm. | No |
+
+- On 65 and 67 the controller stops the endpoint and rotates the worker token before it stops. A token that a node or an attacker holds is then useless. A swarm that lost its quorum cannot rotate the token. The controller then logs `WARNING: the worker token was not rotated`.
+- A marker file (`/var/lib/mke3/install-aborted`) keeps the exit code over a reboot. The controller does not run again until an operator removes the file or provisions the node again.
+- The controller treats workers that are not healthy as missing. When `MIN_NODES` healthy nodes joined and all managers are healthy, the install continues. The controller removes the workers that are not ready from the swarm before the MKE install, because MKE waits for them. A removed worker can join later with the no-touch join.
+- After an interrupted MKE install, the controller checks two things: MKE answers on `/_ping`, and the worker agent service of MKE exists. If one is missing, the controller stops with exit code 68.
+- The join client keeps the token in a file on tmpfs (`/run/mke3/join-token`) until the node joined. A restart of the script does not ask the endpoint again. After a failed `docker swarm join`, the client leaves the half-joined state and tries again. It logs the error text of `curl` and `docker`. These texts do not contain the token.
+- The generator refuses duplicate names and addresses, addresses that are not valid, names with path or shell characters, and numbers out of range. It warns when the cluster has an even number of managers.
+
+## Tests
+
+The directory `tests/` has local tests (Docker only) and AWS tests. See `tests/README.md`.
+
 ## Limits of this design
 
 - The endpoint is open from the start of the controller until the last node joins. During this time, a client certificate can get the worker token. A node that joins late keeps the window open.

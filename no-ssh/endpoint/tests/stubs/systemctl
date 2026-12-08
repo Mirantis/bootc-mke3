@@ -1,0 +1,16 @@
+#!/bin/bash
+# Stub of systemctl for the controller. It starts and stops a dummy listener for mke3-join-api.service.
+. /t/stub/crash.sh
+case "$*" in
+  "restart mke3-join-api.service")
+    [ -f /t/api.pid ] && kill "$(cat /t/api.pid)" 2>/dev/null
+    socat "TCP-LISTEN:$REMOTE_PORT,bind=$BOOTSTRAP_IP,fork,reuseaddr" /dev/null >/dev/null 2>&1 &
+    echo $! > /t/api.pid; echo "endpoint started" >> /t/log ;;
+  "stop mke3-join-api.service")
+    crash_point stop-pre
+    [ -f /t/api.pid ] && kill "$(cat /t/api.pid)" 2>/dev/null
+    rm -f /t/api.pid; echo "endpoint stopped" >> /t/log ;;
+  "daemon-reload") ;;
+  "show -p ActiveEnterTimestampMonotonic --value docker.service") echo 1000 ;;
+  *) echo "stub systemctl: $*" >> /t/log ;;
+esac

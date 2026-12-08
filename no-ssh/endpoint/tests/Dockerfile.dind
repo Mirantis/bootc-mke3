@@ -1,0 +1,3 @@
+# Test image for controller-faults.sh: a Docker-in-Docker node with the tools that the controller uses.
+FROM docker:dind
+RUN apk add --no-cache bash curl socat coreutils util-linux gawk

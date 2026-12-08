@@ -1,0 +1,19 @@
+#!/bin/bash
+# Stub of docker for the controller. It passes every call to the real docker, with crash points and a fake MKE install.
+. /t/stub/crash.sh
+REAL=/usr/local/bin/docker
+case "$*" in
+  "swarm init "*) "$REAL" "$@"; rc=$?; crash_point init-post; exit $rc ;;
+  "node promote "*) crash_point promote-pre; "$REAL" "$@"; rc=$?; echo "PROMOTED $3" >> /t/log; crash_point promote-post; exit $rc ;;
+  "swarm join-token --rotate "*) crash_point rotate-pre; "$REAL" "$@"; rc=$?; crash_point rotate-post; exit $rc ;;
+  "run "*"mirantis/ucp:"*" install "*)
+    echo "ucp install started" >> /t/log
+    "$REAL" run -d --name ucp-controller busybox sleep 3600 >/dev/null
+    crash_point ucp-mid
+    touch /t/ucp-complete
+    crash_point ucp-mid-ping          # the ping answers, the worker agent service does not exist
+    "$REAL" service create -d --name ucp-worker-agent-x --mode global busybox sleep 3600 >/dev/null
+    crash_point ucp-late              # everything exists, only the marker is missing
+    echo "ucp install finished" >> /t/log; exit 0 ;;
+  *) exec "$REAL" "$@" ;;
+esac

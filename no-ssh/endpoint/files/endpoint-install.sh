@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# POC (endpoint design): no-SSH cluster install, run on the bootstrap manager.
+# mke3-endpoint-install: SSH-free cluster install, run on the bootstrap manager.
+# The unit mke3-endpoint-install.service runs this script when /etc/mke3/install/install.env exists.
 # 1. Run "docker swarm init".
 # 2. Start the join endpoint. It serves the worker join token over mTLS.
 # 3. Promote the nodes that the endpoint served with the role "manager".
@@ -9,8 +10,11 @@
 # 5. Stop the join endpoint, shred its key and rotate the worker token.
 # 6. Install MKE.
 # Docker does not restart on this node. The script never prints the token or the password.
-# Exit codes: 64 "mke install" failed, 65 an unknown node joined, 67 too few nodes
-# joined in time. The unit does not restart on 64, 65 and 67.
+# Exit codes: 64 "mke install" failed, 65 an unknown node joined or too many nodes joined,
+# 67 too few nodes joined in time or a manager is not healthy, 68 the MKE install was
+# interrupted and MKE does not answer. The unit does not restart on these codes.
+# On 65 and 67 the script stops the endpoint and rotates the worker token first.
+# A marker file keeps the exit code over a reboot of the node.
 set -euo pipefail
 
 CONF="${INSTALL_CONF:-/etc/mke3/install/install.env}"
@@ -20,6 +24,8 @@ LEDGER="${LEDGER:-/var/lib/private/mke3-join/ledger}"
 SENTINEL="${SENTINEL:-/var/lib/mke3/install-done}"
 NODES_DONE="${NODES_DONE:-/var/lib/mke3/nodes-done}"
 CLOSED="${CLOSED:-/var/lib/mke3/endpoint-closed}"
+ABORT_MARKER="${ABORT_MARKER:-/var/lib/mke3/install-aborted}"
+MKE_DONE="${MKE_DONE:-/var/lib/mke3/mke-installed}"
 MKE_VERSION_FILE="${MKE_VERSION_FILE:-/usr/run/mke.version}"
 # shellcheck disable=SC1090
 . "$CONF"
@@ -31,11 +37,23 @@ JOIN_GRACE="${JOIN_GRACE:-300}"
 REPORT_INTERVAL="${REPORT_INTERVAL:-60}"
 REPORT_MAX_LINES="${REPORT_MAX_LINES:-20}"
 POLL_INTERVAL="${POLL_INTERVAL:-5}"
+PING_TIMEOUT="${PING_TIMEOUT:-600}"
+PROMOTE_TIMEOUT="${PROMOTE_TIMEOUT:-300}"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
 log() { echo "endpoint-install: $*"; }
 
 if [ -f "$SENTINEL" ]; then
   log "sentinel $SENTINEL exists, nothing to do"; exit 0
+fi
+
+# An earlier run stopped with a final error. Do not run again. Provision the node again,
+# or remove the marker after a repair.
+if [ -f "$ABORT_MARKER" ]; then
+  code="$(cat "$ABORT_MARKER" 2>/dev/null || true)"
+  [[ "$code" =~ ^6[4-9]$ ]] || code=67
+  log "ERROR: an earlier run of the install stopped with the exit code $code. See $ABORT_MARKER. Provision the node again, or remove the file after a repair."
+  exit "$code"
 fi
 
 # wait_for <description> <timeout seconds> <command...>
@@ -95,7 +113,7 @@ promote_managers() {
       log "promote node $addr to manager"
       docker node promote "$id" >/dev/null
       # A promoted manager joins the raft group of the swarm. The next step must wait for it.
-      wait_for "node $addr to be healthy" 300 node_healthy_now "$id" || return 1
+      wait_for "node $addr to be healthy" "$PROMOTE_TIMEOUT" node_healthy_now "$id" || return 1
     fi
   done
 }
@@ -107,11 +125,17 @@ full_state() {
     [ -z "$(unhealthy_nodes)" ]
 }
 
-# partial_state: at least MIN_NODES joined and are healthy. All managers joined.
+# count_healthy: the number of healthy nodes. count_healthy_managers: the number of healthy managers.
+count_healthy() {
+  awk 'NF && $4 == "ready" && ($3 != "manager" || $5 == "reachable") { n++ } END { print n + 0 }' <<< "$NODES"
+}
+count_healthy_managers() { awk '$3 == "manager" && $4 == "ready" && $5 == "reachable" { n++ } END { print n + 0 }' <<< "$NODES"; }
+
+# partial_state: at least MIN_NODES nodes are healthy and all managers are healthy.
+# A worker that is not healthy (for example, it stopped after it joined) counts as missing.
 partial_state() {
-  [ "$(count_nodes)" -ge "$MIN_NODES" ] &&
-    [ "$(count_managers)" -eq "$(want_managers)" ] &&
-    [ -z "$(unhealthy_nodes)" ]
+  [ "$(count_healthy)" -ge "$MIN_NODES" ] &&
+    [ "$(count_healthy_managers)" -eq "$(want_managers)" ]
 }
 
 # missing_nodes: print one line for each node of the allow file that is not in the swarm.
@@ -145,6 +169,18 @@ log_waiting() {
   done
 }
 
+# remove_unhealthy_workers: remove the workers that are not ready from the swarm.
+# A worker that is down can make the MKE install wait for it (found on AWS, scenario W2: the install did
+# not finish with a worker down). A removed worker can join later with the no-touch join.
+remove_unhealthy_workers() {
+  local id addr state
+  snapshot
+  awk '$3 == "worker" && $4 != "ready" { print $1, $2, $4 }' <<< "$NODES" | while read -r id addr state; do
+    log "WARNING: remove the worker $addr (state $state) from the swarm"
+    docker node rm --force "$id" >/dev/null 2>&1 || log "WARNING: could not remove the worker $addr"
+  done
+}
+
 # unknown_nodes: print the addresses of swarm nodes that the endpoint never served.
 unknown_nodes() {
   local addr
@@ -154,6 +190,15 @@ unknown_nodes() {
   done
 }
 
+# set_join_window: set the maximum run time of the join endpoint in a runtime drop-in.
+# The endpoint stops by itself a little after the controller stops waiting.
+set_join_window() {
+  local dir=/run/systemd/system/mke3-join-api.service.d
+  mkdir -p "$dir"
+  printf '[Service]\nRuntimeMaxSec=%s\n' "$(( JOIN_TIMEOUT + 60 ))" > "$dir/10-window.conf"
+  systemctl daemon-reload
+}
+
 api_open() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$BOOTSTRAP_IP" "$REMOTE_PORT"; }
 
 stop_endpoint() {
@@ -161,6 +206,25 @@ stop_endpoint() {
   for f in "$JOIN_DIR/server-key.pem" "$JOIN_DIR/server-cert.pem" "$JOIN_DIR/ca.pem" "$TOKEN_FILE"; do
     shred -u "$f" 2>/dev/null || rm -f "$f"
   done
+}
+
+# fail_final <code> <message>: write the marker and stop with the exit code. The unit does not restart.
+fail_final() {
+  local code=$1; shift
+  log "ERROR: $*"
+  mkdir -p "$(dirname "$ABORT_MARKER")"; echo "$code" > "$ABORT_MARKER"
+  exit "$code"
+}
+
+# abort_install <code> <message>: stop the endpoint, shred its keys, rotate the worker token and stop.
+# A node or an attacker that holds the old token cannot join after this.
+abort_install() {
+  local code=$1; shift
+  log "ERROR: $*"
+  stop_endpoint
+  if docker swarm join-token --rotate worker >/dev/null 2>&1; then log "worker token rotated"; else log "WARNING: the worker token was not rotated"; fi
+  mkdir -p "$(dirname "$ABORT_MARKER")"; echo "$code" > "$ABORT_MARKER"
+  exit "$code"
 }
 
 # wait_for_nodes: wait until the nodes have joined. The function returns when
@@ -175,10 +239,9 @@ wait_for_nodes() {
     snapshot
     total="$(count_nodes)"
     if [ "$total" -gt "$EXPECTED_NODES" ]; then
-      log "ERROR: the swarm has $total nodes. The install expects $EXPECTED_NODES."
-      stop_endpoint; exit 65
+      abort_install 65 "the swarm has $total nodes. The install expects $EXPECTED_NODES."
     fi
-    promote_managers || { log_waiting; stop_endpoint; exit 67; }
+    promote_managers || { log_waiting; abort_install 67 "a promoted manager did not become healthy within ${PROMOTE_TIMEOUT}s"; }
     snapshot
     total="$(count_nodes)"
     if full_state; then
@@ -187,16 +250,16 @@ wait_for_nodes() {
     now="$(date +%s)"
     if [ "$total" != "$last_total" ]; then last_total=$total; last_change=$now; fi
     if partial_state && [ $(( now - last_change )) -ge "$JOIN_GRACE" ]; then
-      log "WARNING: continue with $total of $EXPECTED_NODES nodes (minimum $MIN_NODES). No new node joined for ${JOIN_GRACE}s."
+      log "WARNING: continue with $(count_healthy) healthy of $EXPECTED_NODES nodes (minimum $MIN_NODES). No new node joined for ${JOIN_GRACE}s."
       log_waiting; return 0
     fi
     if [ "$now" -ge "$deadline" ]; then
       if partial_state; then
-        log "WARNING: continue with $total of $EXPECTED_NODES nodes (minimum $MIN_NODES). The join time of ${JOIN_TIMEOUT}s is over."
+        log "WARNING: continue with $(count_healthy) healthy of $EXPECTED_NODES nodes (minimum $MIN_NODES). The join time of ${JOIN_TIMEOUT}s is over."
         log_waiting; return 0
       fi
-      log "ERROR: $total of $EXPECTED_NODES nodes joined within ${JOIN_TIMEOUT}s. The minimum is $MIN_NODES, and all managers must join."
-      log_waiting; stop_endpoint; exit 67
+      log_waiting
+      abort_install 67 "$(count_healthy) healthy of $EXPECTED_NODES nodes within ${JOIN_TIMEOUT}s. The minimum is $MIN_NODES, and all managers must be healthy."
     fi
     if [ "$now" -ge "$next_report" ]; then
       log "$total of $EXPECTED_NODES nodes joined (minimum $MIN_NODES)"
@@ -223,16 +286,17 @@ if [ ! -f "$NODES_DONE" ]; then
   log "start the join endpoint on $BOOTSTRAP_IP:$REMOTE_PORT"
   install -d -m 0700 "$(dirname "$TOKEN_FILE")"
   ( umask 077; docker swarm join-token -q worker > "$TOKEN_FILE" )
+  set_join_window
   systemctl restart mke3-join-api.service
   wait_for "the join endpoint to listen" 30 api_open
 
   wait_for_nodes
+  remove_unhealthy_workers
 
   snapshot
   unknown="$(unknown_nodes)"
   if [ -n "$unknown" ]; then
-    log "ERROR: nodes that the endpoint never served joined the swarm: $(echo "$unknown" | tr '\n' ' ')"
-    stop_endpoint; exit 65
+    abort_install 65 "nodes that the endpoint never served joined the swarm: $(echo "$unknown" | tr '\n' ' ')"
   fi
 
   mkdir -p "$(dirname "$NODES_DONE")"
@@ -251,7 +315,32 @@ if [ ! -f "$CLOSED" ]; then
   log "join endpoint stopped, keys shredded, worker token rotated"
 fi
 
-if [ -z "$(docker ps -f name=ucp- -q)" ]; then
+mke_ping() { curl -skf -m 5 "https://127.0.0.1/_ping"; }
+# mke_complete: succeeds when the worker agent service of MKE 3.9 exists. The MKE install creates it at the end.
+mke_complete() {
+  local names
+  names="$(docker service ls --format '{{.Name}}' 2>/dev/null)" || return 1
+  grep -qE '^ucp-(worker-)?agent(-x)?$' <<< "$names"
+}
+
+# mke_ready: wait until MKE answers. If it does not, the install is not usable and a restart would not help.
+mke_ready() {
+  wait_for "MKE to answer on /_ping" "$PING_TIMEOUT" mke_ping ||
+    fail_final 68 "MKE does not answer on /_ping within ${PING_TIMEOUT}s. The MKE install may be interrupted. Run 'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock mirantis/ucp:$MKE_VERSION uninstall-ucp' and provision the node again."
+}
+
+if [ -f "$MKE_DONE" ]; then
+  log "MKE is installed, skip install"
+elif [ -n "$(docker ps -a -f name=ucp- -q)" ]; then
+  # An earlier run started the install and stopped (a crash or a reboot). MKE is usable only if it answers.
+  log "MKE containers exist and the install did not finish in this run. Check that MKE is complete."
+  mke_ready
+  # The ping alone is not enough. After an interrupted install, the manager can answer while the worker
+  # agent service does not exist, and MKE shows every worker as down (found on AWS, scenario B2).
+  mke_complete || fail_final 68 "MKE answers, but the install is not complete: the worker agent service of MKE does not exist. Run 'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock mirantis/ucp:$MKE_VERSION uninstall-ucp' and provision the node again."
+  mkdir -p "$(dirname "$MKE_DONE")"
+  date -u +%FT%TZ > "$MKE_DONE"
+else
   log "MKE install"
   # MKE_FLAGS is a list of flags. The shell must split it.
   # shellcheck disable=SC2086
@@ -259,15 +348,15 @@ if [ -z "$(docker ps -f name=ucp- -q)" ]; then
     -v /var/run/docker.sock:/var/run/docker.sock \
     "mirantis/ucp:$MKE_VERSION" install \
     --admin-username "$ADMIN_USER" --admin-password "$ADMIN_PASS" \
-    --san="$MKE_URL" $MKE_FLAGS || { log "ERROR: mke install failed"; exit 64; }
-else
-  log "MKE containers exist, skip install"
+    --san="$MKE_URL" $MKE_FLAGS || fail_final 64 "mke install failed"
+  mke_ready
+  mkdir -p "$(dirname "$MKE_DONE")"
+  date -u +%FT%TZ > "$MKE_DONE"
 fi
 
-mke_ping() { curl -skf -m 5 "https://127.0.0.1/_ping"; }
-wait_for "MKE to answer on /_ping" 600 mke_ping
-healthy_now() { snapshot && [ -z "$(unhealthy_nodes)" ]; }
-wait_for "all swarm nodes to be healthy" 300 healthy_now
+# The install may continue with fewer nodes. Check the nodes that count: MIN_NODES healthy nodes and all managers.
+healthy_now() { snapshot && partial_state; }
+wait_for "the swarm to be healthy" "$HEALTH_TIMEOUT" healthy_now
 
 if [ "$docker_since" = "$(systemctl show -p ActiveEnterTimestampMonotonic --value docker.service)" ]; then
   log "Docker did not restart during the install"
