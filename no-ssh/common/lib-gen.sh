@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # The sourcing scripts use the variables that this file sets.
+# POC: shared functions for push/gen-userdata.sh and pull/gen-userdata.sh.
+# Source this file. The file sets no shell options.
+# WARNING: the generated files contain private keys and the MKE admin password.
+
+COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# gen_init <usage text> <nodes.conf> <output dir>
+# The function sets NODES_CONF, OUT and the defaults for the other settings.
+gen_init() {
+  local usage=$1
+  NODES_CONF="${2:?$usage}"
+  OUT="${3:?$usage}"
+  : "${MKE_URL:?set MKE_URL (DNS name or IP of the MKE endpoint)}"
+  ADMIN_USER="${ADMIN_USER:-admin}"
+  ADMIN_PASS="${ADMIN_PASS:-$(openssl rand -base64 18 | tr '+/' '-_')}"
+  REMOTE_PORT="${REMOTE_PORT:-2378}"
+  CERT_DAYS="${CERT_DAYS:-30}"
+  MKE_FLAGS="${MKE_FLAGS:---default-node-orchestrator=kubernetes --nodeport-range=32768-35535 --force-minimums}"
+  umask 077
+  mkdir -p "$OUT/ca"
+}
+
+# gen_parse_nodes: read "<name> <ip> <bootstrap|manager|worker>" lines from NODES_CONF.
+# The function sets the arrays names, ips and roles, the index boot and BOOTSTRAP_IP.
+gen_parse_nodes() {
+  local name ip role
+  names=(); ips=(); roles=(); boot=-1
+  while read -r name ip role _; do
+    case "$name" in ''|'#'*) continue ;; esac
+    case "$role" in
+      bootstrap) [ "$boot" -eq -1 ] || { echo "ERROR: more than one bootstrap node" >&2; return 1; }
+                 boot=${#names[@]} ;;
+      manager|worker) ;;
+      *) echo "ERROR: bad role '$role' for $name" >&2; return 1 ;;
+    esac
+    names+=("$name"); ips+=("$ip"); roles+=("$role")
+  done < "$NODES_CONF"
+  [ "$boot" -ge 0 ] || { echo "ERROR: no bootstrap node in $NODES_CONF" >&2; return 1; }
+  BOOTSTRAP_IP="${ips[$boot]}"
+}
+
+# gen_ca: create the CA (EC P-256) in $OUT/ca if it does not exist.
+gen_ca() {
+  cat > "$OUT/ca/ca.cnf" <<CNF
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = mke3-poc-ca
+[v3_ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+CNF
+  if [ ! -f "$OUT/ca/ca.pem" ]; then
+    openssl ecparam -name prime256v1 -genkey -noout -out "$OUT/ca/ca-key.pem"
+    openssl req -x509 -new -key "$OUT/ca/ca-key.pem" -config "$OUT/ca/ca.cnf" \
+      -extensions v3_ca -days "$CERT_DAYS" -out "$OUT/ca/ca.pem"
+  fi
+}
+
+# gen_issue <file prefix> <common name> <extension lines>
+# The function writes <prefix>-key.pem and <prefix>-cert.pem.
+gen_issue() {
+  local prefix=$1 cn=$2 ext=$3
+  printf '%s\n' "$ext" > "$prefix.ext"
+  openssl ecparam -name prime256v1 -genkey -noout -out "$prefix-key.pem"
+  openssl req -new -key "$prefix-key.pem" -subj "/CN=$cn" -out "$prefix.csr"
+  openssl x509 -req -in "$prefix.csr" -CA "$OUT/ca/ca.pem" -CAkey "$OUT/ca/ca-key.pem" \
+    -CAcreateserial -days "$CERT_DAYS" -sha256 -extfile "$prefix.ext" -out "$prefix-cert.pem" 2>/dev/null
+  rm -f "$prefix.csr" "$prefix.ext"
+}
+
+# gen_client_cert <file prefix> <common name>
+gen_client_cert() {
+  gen_issue "$1" "$2" "basicConstraints = CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = clientAuth"
+}
+
+# gen_server_cert <file prefix> <common name> <ip>
+gen_server_cert() {
+  gen_issue "$1" "$2" "basicConstraints = CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = IP:$3"
+}
+
+# gen_docker_files <work dir>: write the Docker daemon files for a node with a TLS listener.
+gen_docker_files() {
+  sed "s/@REMOTE_PORT@/$REMOTE_PORT/" "$COMMON_DIR/files/docker.socket.d-mke3-remote.conf" > "$1/socket-dropin.conf"
+  cat > "$1/daemon.json" <<JSON
+{
+  "tls": true,
+  "tlsverify": true,
+  "tlscacert": "/etc/docker/tls/ca.pem",
+  "tlscert": "/etc/docker/tls/server-cert.pem",
+  "tlskey": "/etc/docker/tls/server-key.pem"
+}
+JSON
+}
+
+# gen_entry <path> <mode> <source file> [gz]: print one write_files item.
+gen_entry() {
+  local data enc=b64
+  if [ "${4:-}" = gz ]; then enc=gz+b64; data="$(gzip -9n < "$3" | base64 | tr -d '\n')"
+  else data="$(base64 < "$3" | tr -d '\n')"; fi
+  printf '  - path: %s\n    permissions: "%s"\n    owner: root:root\n    encoding: %s\n    content: %s\n' \
+    "$1" "$2" "$enc" "$data"
+}
+
+# gen_docker_entries <work dir> <server cert prefix>: print the write_files items
+# for a node with a TLS listener, including the close script.
+gen_docker_entries() {
+  gen_entry /etc/docker/tls/ca.pem 0644 "$OUT/ca/ca.pem"
+  gen_entry /etc/docker/tls/server-cert.pem 0644 "$2-cert.pem"
+  gen_entry /etc/docker/tls/server-key.pem 0600 "$2-key.pem"
+  gen_entry /etc/docker/daemon.json 0644 "$1/daemon.json"
+  gen_entry /etc/systemd/system/docker.socket.d/10-mke3-remote.conf 0644 "$1/socket-dropin.conf"
+  gen_entry /etc/mke3/close-docker-api.sh 0700 "$COMMON_DIR/files/mke3-close-docker-api.sh" gz
+  gen_entry /etc/systemd/system/mke3-close-docker-api.service 0644 "$COMMON_DIR/files/mke3-close-docker-api.service"
+}
+
+# gen_write_admin_creds: write the admin credentials file.
+gen_write_admin_creds() {
+  printf 'admin_user=%s\nadmin_pass=%s\n' "$ADMIN_USER" "$ADMIN_PASS" > "$OUT/admin-creds.txt"
+  echo "admin credentials: $OUT/admin-creds.txt"
+}

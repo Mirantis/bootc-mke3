@@ -1,0 +1,4 @@
+# <name> <ip> <role>   role: bootstrap (exactly one), manager, worker
+mke-boot  172.31.0.10   bootstrap
+mke-mgr2  172.31.0.11   manager
+mke-wrk1  172.31.128.10 worker

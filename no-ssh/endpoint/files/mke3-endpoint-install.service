@@ -1,0 +1,21 @@
+[Unit]
+Description=POC no-SSH cluster install on the bootstrap manager (endpoint design)
+After=network-online.target docker.service mke-images.service
+Wants=network-online.target
+# Docker does not restart in this design. "Requires" is safe.
+Requires=docker.service mke-images.service
+ConditionPathExists=!/var/lib/mke3/install-done
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /etc/mke3/install/endpoint-install.sh
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=64 65 67
+TimeoutStartSec=infinity
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

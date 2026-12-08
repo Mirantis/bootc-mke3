@@ -1,0 +1,20 @@
+[Unit]
+Description=POC no-SSH cluster install on the bootstrap manager
+After=network-online.target docker.service mke-images.service
+Wants=network-online.target
+Requires=docker.service mke-images.service
+ConditionPathExists=!/var/lib/mke3/install-done
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /etc/mke3/install/bootstrap-install.sh
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=64
+TimeoutStartSec=infinity
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

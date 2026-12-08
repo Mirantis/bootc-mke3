@@ -1,0 +1,11 @@
+[Unit]
+Description=POC close the remote Docker API
+# The bootstrap node starts this unit on demand. Nothing enables it.
+# Restarting Docker also restarts mke-images.service. Wait for the first
+# image load, so that the restart does not interrupt it.
+Wants=mke-images.service
+After=mke-images.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /etc/mke3/close-docker-api.sh

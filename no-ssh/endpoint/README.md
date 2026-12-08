@@ -1,0 +1,80 @@
+# Endpoint design
+
+This is the primary design. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. The endpoint serves one read-only operation. No node has a Docker API listener, and Docker does not restart. For the comparison with the push and pull designs, see the [main README](../README.md).
+
+## Scripts and units
+
+The scripts and units in `files/` are the POC copy. They run from the user-data with `IMAGE_UNITS=0`. The image copy is in the `bootc-mirantis` repository. It differs in three ways:
+
+- The paths are `/usr/libexec/mke3/*`.
+- The units have `ConditionPathExists=` on the input files, and they are enabled in the image.
+- The controller sets `RuntimeMaxSec` of the endpoint in a runtime drop-in.
+
+## How it works
+
+1. `gen-userdata.sh` creates a CA, one server certificate for the bootstrap node and one client certificate for each other node. It writes one cloud-config file for each node and an allow file for the endpoint.
+2. The bootstrap node runs `mke3-endpoint-install.service` (the controller). The controller runs `docker swarm init`. It writes the worker token to `/run/mke3/join-api/token` and starts `mke3-join-api.service`.
+3. `mke3-join-api.service` runs `socat` as an mTLS listener on `REMOTE_PORT` (default 2378). For each connection, `socat` checks that the client certificate has the signature of the CA. Then it runs `files/join-handler.sh`.
+4. Each other node runs `mke3-endpoint-join.service`. The service waits for a random time, then asks the endpoint for the token with `curl`. It retries until the endpoint answers. Then it runs `docker swarm join` and shreds its client key.
+5. The controller promotes the nodes that the endpoint served with the role `manager`. It promotes them one after the other and waits until each is Reachable.
+6. The controller reads the swarm with two Docker calls for each poll, so the cost does not grow with the square of the node count. It waits until the swarm has `EXPECTED_NODES` healthy nodes. Every minute it logs the nodes that are missing (see below). If `MIN_NODES` is lower, it continues without the missing workers when no new node joined for `JOIN_GRACE` seconds, or when the join time is over. It checks that each swarm node got its token from the endpoint. A node that the endpoint never served stops the install with exit code 65.
+7. The controller stops the endpoint, shreds the server key and rotates the worker token. A stolen token or certificate is then useless.
+8. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
+
+## The endpoint
+
+The request is `GET /v1/worker-token?addr=<IPv4>`. The handler returns the token only when all these conditions are true:
+
+1. The common name of the client certificate is in the allow file.
+2. The source address of the connection is one of the addresses in the allow file.
+3. The `addr` in the request is the source address.
+4. The certificate has fewer than `max` earlier requests. The handler counts the requests in a ledger and holds a lock, so parallel requests cannot go over the limit.
+
+Every other request gets 404. The handler ignores all other client input. It never logs the token. The endpoint never serves a manager token. Managers join as workers and the controller promotes them.
+
+The allow file has one line for each client: `<common name> <ip[,ip...]> <role> <max>`. A certificate of one node has one address. A certificate that several workers share has a list. The role in the allow file decides which node the controller promotes. The node cannot claim a role.
+
+### Limits of the unit
+
+`mke3-join-api.service` has no privileges: `DynamicUser`, an empty capability set, `ProtectSystem=strict`, `NoNewPrivileges` and the other settings in the unit file. It reads the token and the allow file through `LoadCredential=`. `max-children=32` limits parallel connections. `RuntimeMaxSec` (`JOIN_WINDOW`, default 3600 s) stops the endpoint if the controller fails. Nothing enables the unit at boot.
+
+## Use
+
+1. Copy `nodes.conf.example` and set the node names, IP addresses and roles. Use exactly one `bootstrap` node. Every node needs its IPv4 address. The endpoint accepts a request from a node only from that address. The address must be the one that the node uses to reach the bootstrap node.
+2. Run `MKE_URL=<mke endpoint> ./gen-userdata.sh nodes.conf out/`.
+3. Start each node with `out/<name>.cloud-config.yaml` as user-data. The image must be a cloud image (AMI or QCOW2). The nodes can start in any order and at any time during the join window.
+4. Open `REMOTE_PORT/tcp` and `2377/tcp` from all nodes to the bootstrap node. Open the other MKE ports between the nodes.
+5. Read the progress in the console output of the bootstrap node. The admin credentials are in `out/admin-creds.txt`.
+
+Settings for `gen-userdata.sh` (environment):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WORKER_CERT` | `per-node` | `per-node`: each node has its own certificate. `shared`: all workers share one certificate, so their user-data is identical. Managers always have their own. |
+| `MAX_FETCH` | 5 | Requests that the endpoint accepts for each certificate. For `shared` the limit is `MAX_FETCH` times the number of workers. |
+| `JOIN_WINDOW` | 3600 | Seconds until the endpoint stops by itself, and the time the controller waits for the nodes. |
+| `MIN_NODES` | all nodes | Nodes (with the bootstrap node) that must join. A lower value lets the install continue without the missing workers. The value must be at least the number of managers plus one. All managers must always join. |
+| `JOIN_GRACE` | 300 | Seconds without a new node before the install continues with `MIN_NODES` nodes. |
+| `IMAGE_UNITS` | 0 | `1`: the image has the scripts and the units (`bootc-mirantis`). The user-data then holds only certificates, keys and env files. `0`: the user-data also holds the scripts and the units. |
+| `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | Same as in the other designs. |
+| `EXTRA_ALLOW` | empty | More allow-file lines with the role `test`. For tests only. |
+
+## Log lines for missing nodes
+
+Every `REPORT_INTERVAL` seconds (default 60) the controller logs the number of joined nodes and the nodes that are missing. It logs at most 20 lines each time. For each node that is not in the swarm it logs one of these states:
+
+- `has not asked for the token`: the ledger has no request from the address of the node.
+- `got the token, has not joined`: the endpoint served the node, but the node is not in the swarm.
+
+The controller also logs the nodes that are in the swarm but not healthy. When the install continues without nodes, the controller logs the same list with a warning.
+
+## Limits of this design
+
+- The endpoint is open from the start of the controller until the last node joins. During this time, a client certificate can get the worker token. A node that joins late keeps the window open.
+- With `WORKER_CERT=shared`, any one of the user-data files gives the same access from any of the worker addresses. The endpoint cannot tell the workers apart. A rogue host must still have the source address of a worker that has not joined.
+- The endpoint cannot revoke a single certificate. Use short certificate lifetimes and a short join window.
+- If a manager never joins, the controller waits `JOIN_WINDOW`, closes the endpoint and stops with exit code 67. The same happens when fewer than `MIN_NODES` nodes join. A worker that joins after the install continued must use the standard no-touch join.
+- A client of the endpoint gets the worker token. A rogue worker could receive tasks and their secrets until the controller rotates the token. The count check finds extra nodes only at the end.
+- The user-data of the bootstrap node still holds the server key and the admin password in plain text. The server key is useless after the close step. The admin password stays valid.
+- For bare metal, put the same files in the kickstart `%post`. The scripts and units do not need cloud-init.
+- The user-data of every node holds a client key, and the user-data of the bootstrap node holds the server key and the admin password. This is accepted for the POC.

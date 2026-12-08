@@ -1,0 +1,20 @@
+[Unit]
+Description=POC join the swarm of the bootstrap node (endpoint design)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+ConditionPathExists=!/var/lib/mke3/endpoint-joined
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /etc/mke3/join-client/endpoint-join.sh
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=66
+TimeoutStartSec=infinity
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
