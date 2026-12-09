@@ -25,11 +25,11 @@ As `bootc-mke3` is based on Rocky Linux, it is using [Anaconda](https://anaconda
 
 You can use [kickstart](https://en.wikipedia.org/wiki/Kickstart_(Linux)) to customise Generic `bootc-mke3` image provided by Mirantis. However, some details need to be mentioned:
 
-1. Kickstart file usually fed to Anaconda installer by using `inst.ks=<kickstart-file-location>` kernel parameter. Generic `bootc-mke3` image **does not contain** that line in kernel boot parameters. It was done on purpose because the end user can user different ways of providing kickstart file, see [this documentation page](https://docs.fedoraproject.org/en-US/fedora/f36/install-guide/advanced/Kickstart_Installations/) for more details.
+1. The Generic ISO carries the `bootc-mke3` OCI image inside the installer. Anaconda installs it from there, so the installation does not need a registry. The kickstart file must tell Anaconda where this image is (see item 2).
 
 2. The kickstart provided for customisation **MUST** contain following lines:
 ```
-ostreecontainer --url=/run/install/repo/container --transport=oci --no-signature-verification
+ostreecontainer --url=<embedded-oci-name> --transport=containers-storage --no-signature-verification
 
 %post
 bootc switch --mutate-in-place --transport registry <oci-name>
@@ -38,7 +38,10 @@ if [ -c /dev/ttyS0 ]; then
 fi
 %end
 ```
-where `<oci-name>` is the name of the `bootc-mke3` OCI image, of the form `registry.mirantis.com/bootc-mke3/r<rocky-version>-mcr<mcr-version>-mke<mke-version>-bare:<build-tag>` (for example, `registry.mirantis.com/bootc-mke3/r9.8-mcr29.8.0.0-mke3.9.7-bare:20261008-90`) — `<build-tag>` is a unique per-build identifier, not derived from the version, so it always changes between builds even at the same MCR/MKE/Rocky version; check the [Releases page](https://github.com/Mirantis/bootc-mke3/releases) for the exact current tag. If you're not planning to perform air-gapped installation and/or use your own image registry, go with the default `bootc-mke3` image for your target platform.
+where:
+
+- `<embedded-oci-name>` is the name of the `bootc-mke3` OCI image that the ISO carries. It is the name of the image in the container storage of the installer. See [Find the embedded image name](#find-the-embedded-image-name).
+- `<oci-name>` is the name of the `bootc-mke3` OCI image that the installed machine uses for updates. It has the form `registry.mirantis.com/bootc-mke3/r<rocky-version>-mcr<mcr-version>-mke<mke-version>-bare:<build-tag>`. Example: `registry.mirantis.com/bootc-mke3/r9.8-mcr29.8.0.0-mke3.9.7-bare:20261008-90`. `<build-tag>` is a unique per-build identifier. It is not derived from the version, so it changes between builds, also at the same MCR/MKE/Rocky version. See the [Releases page](https://github.com/Mirantis/bootc-mke3/releases) for the exact current tag. If you do not plan an air-gapped installation or your own image registry, use the same name as `<embedded-oci-name>`.
 
 Verify `<oci-name>`'s cosign signature before putting it in the kickstart
 file — see
@@ -46,6 +49,35 @@ file — see
 
 > [!WARNING]
 > It's user's responsibility to add those specific kickstart file lines. If it wasn't done, `bootc-mke3` won't be installed properly.
+
+> [!NOTE]
+> Earlier Generic ISOs carried the image as an OCI directory in `/run/install/repo/container`. Their kickstart file used `ostreecontainer --url=/run/install/repo/container --transport=oci`. The current Generic ISO has no such directory. A kickstart file with that line fails on it with an error about a missing image.
+
+#### Find the embedded image name
+
+The name must be exactly the name of the image in the container storage of the installer. To read it:
+
+1. Boot the Generic ISO without `inst.ks`. Anaconda starts in interactive mode.
+2. Press `Ctrl+Alt+F2` to open a shell.
+3. Run `podman images`. The `REPOSITORY` and `TAG` columns give the name as `<repository>:<tag>`.
+
+Do not install in this session. Reboot the machine and use the name in the kickstart file.
+
+#### Give the kickstart file to the installer
+
+The default boot entry of the Generic ISO has these kernel parameters:
+
+```
+inst.stage2=hd:LABEL=bootc-mke3-Installer console=tty0 inst.text inst.graphical=0 selinux=0 rhgb quiet
+```
+
+The entry does **not** contain `inst.ks=`. This is on purpose, because the end user can use different ways of providing the kickstart file, see [this documentation page](https://docs.fedoraproject.org/en-US/fedora/f36/install-guide/advanced/Kickstart_Installations/) for more details. Do not remove the existing parameters. Use one of these ways:
+
+- **Edit the boot entry.** At the boot menu press `e`. Add `inst.ks=<kickstart-file-location>` to the end of the `linux` line. Press `Ctrl+X` to boot. Example locations: `http://<server>/ks.cfg`, or `hd:LABEL=<label>:/ks.cfg` for a file on a second drive or CD-ROM with that volume label.
+- **Use a drive with the label `OEMDRV`.** Attach a disk or an ISO with the volume label `OEMDRV` that has the file `ks.cfg` in its root directory. Anaconda loads it without `inst.ks`.
+- **Put the kickstart file in the ISO.** On a machine with the `lorax` package, run `mkksiso --ks <kickstart-file> <generic-iso> <new-iso>`. The new ISO has the file and the `inst.ks` parameter.
+
+Anaconda does not ask questions when the kickstart file is complete. The kickstart file wipes the disks that it names. Make sure that you boot the machine that you want to install.
 
 ### Common kickstart customisations
 
@@ -125,4 +157,5 @@ already-running node, are in
 In order to perform a kickstart-based Generic `bootc-mke3` ISO customisation, following actions need to be performed:
 
 1. Create a kickstart file that must contain `bootc-mke3` specific configuration lines (listed in [Generic image customisation](#generic-image-customisation)) along with any user-provided customisation options, such as those in [Common kickstart customisations](#common-kickstart-customisations).
-2. Add `inst.ks=<kickstart-file-location>` to kernel parameters during the boot of ISO with the location of kickstart file specified.
+2. Find the name of the image that the ISO carries. Put it in the `ostreecontainer` line. See [Find the embedded image name](#find-the-embedded-image-name).
+3. Give the kickstart file to the installer (see [Give the kickstart file to the installer](#give-the-kickstart-file-to-the-installer)). For example, add `inst.ks=<kickstart-file-location>` to the kernel parameters during the boot of the ISO.
