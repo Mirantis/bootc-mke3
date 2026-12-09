@@ -31,8 +31,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=../common/lib-gen.sh
-. "$HERE/../common/lib-gen.sh"
+# shellcheck source=lib-gen.sh
+. "$HERE/lib-gen.sh"
 gen_init "usage: MKE_URL=<url> $0 <nodes.conf> <output-dir>" "${1:-}" "${2:-}"
 WORKER_CERT="${WORKER_CERT:-per-node}"
 MAX_FETCH="${MAX_FETCH:-5}"

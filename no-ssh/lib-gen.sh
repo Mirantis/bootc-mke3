@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # The sourcing scripts use the variables that this file sets.
-# POC: functions for endpoint/gen-userdata.sh.
+# POC: functions for gen-userdata.sh.
 # Source this file. The file sets no shell options.
 # WARNING: the generated files contain private keys and the MKE admin password.
 
