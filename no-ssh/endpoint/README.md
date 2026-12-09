@@ -92,6 +92,54 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 
 The directory `tests/` has local tests (Docker only) and AWS tests. See `tests/README.md`.
 
+## What the image has and what you supply
+
+| The image has | You supply in the user-data |
+|---|---|
+| The controller, the join client, the endpoint handler and their units. | A CA, a server certificate and key for the bootstrap node, and a client certificate and key for each other node. |
+| The firewalld services for the MKE ports and for the endpoint port. | The allow file, with the address and the request limit of each node. |
+| The MKE images, loaded by `mke-images.service`. The install does not need a binary from a bucket. | `install.env` with the MKE URL and the admin password. |
+| | The firewalld rules and the sshd mask (`bootcmd` and `runcmd`). |
+
+`gen-userdata.sh` writes all the files in the right column. The admin password and the keys are in the user-data. This is accepted. See "Limits of this design".
+
+## The endpoint does not stay open
+
+The controller closes the endpoint on its own. No operator step is needed in these cases.
+
+- All nodes joined, or `MIN_NODES` nodes joined and no new node came for `JOIN_GRACE` seconds: the install continues, and the controller closes the endpoint.
+- Fewer than `MIN_NODES` nodes joined after `JOIN_WINDOW` seconds: the controller closes the endpoint, rotates the worker token and stops with exit code 67.
+- The controller itself fails or stops: the unit `mke3-join-api.service` has `RuntimeMaxSec`. systemd stops the endpoint when the time is over, also when the controller is gone.
+
+After exit code 65 or 67, the controller does not run again, also after a reboot. An operator must decide what to do (see "Exit codes and behavior on failure"). The controller does not remove a node that joined with a stolen token. The operator removes it with `docker node rm --force` or provisions the cluster again.
+
+## Add a node after the install (day 2)
+
+The endpoint is closed after the install, so a new node uses the no-touch join of the image (`swarm-join.service`). No SSH is needed.
+
+1. Read the worker token from the MKE API. The call needs an admin login:
+
+   ```sh
+   TOKEN=$(curl -sk https://<mke>/auth/login -d '{"username":"admin","password":"<password>"}' | jq -r .auth_token)
+   curl -sk -H "Authorization: Bearer $TOKEN" https://<mke>/swarm | jq -r .JoinTokens.Worker
+   ```
+
+2. Start the new node with this user-data. `SWARM_MANAGER` is the address of a manager with port 2377:
+
+   ```yaml
+   #cloud-config
+   write_files:
+     - path: /run/mke3/swarm-join.env
+       permissions: "0600"
+       content: |
+         SWARM_TOKEN=<worker token>
+         SWARM_MANAGER=<manager address>:2377
+   ```
+
+3. Let the new node reach port 2377 of the manager, and open the MKE worker ports between the nodes. For firewalld, use the `bootcmd` lines of `gen-userdata.sh`.
+
+For bare metal, see `docs/runbooks/swarm-worker-onboot-join.md` in `bootc-mirantis`. A token that the old user-data holds stays valid until someone rotates it. The rotation after a scale-out is not tested.
+
 ## Limits of this design
 
 - The endpoint is open from the start of the controller until the last node joins. During this time, a client certificate can get the worker token. A node that joins late keeps the window open.

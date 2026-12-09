@@ -14,6 +14,12 @@ import base64, gzip, os, sys, yaml
 units_dir, scripts_dir = sys.argv[1], sys.argv[2]
 here = os.path.dirname(os.path.abspath(__file__))
 postcheck = '--no-postcheck' not in sys.argv
+leak = '--leak-token' in sys.argv
+pc_env = {}
+for a in sys.argv[3:]:
+    if a.startswith('--postcheck-env='):
+        k, v = a.split('=', 1)[1].split('::', 1)
+        pc_env[k] = v.replace(';', '\n') + '\n'
 image_mode = '--image' in sys.argv  # the image has the current scripts and units: add only the extra commands
 files = [a for a in sys.argv[3:] if not a.startswith('--')]
 extra = {}
@@ -55,6 +61,16 @@ for f in files:
         boot.append("echo %s | base64 -d | gunzip > /etc/systemd/system/mke3-postcheck.service" % gz64(unit.encode()))
         boot.append('systemctl daemon-reload')
         boot.append('systemctl enable --now --no-block mke3-postcheck.service')
+    if postcheck and name in pc_env:
+        y['write_files'].append(dict(path='/etc/mke3/postcheck.env', permissions='0644', owner='root:root', content=pc_env[name]))
+    if leak and is_boot:
+        y['write_files'].append(dict(path='/etc/mke3/bin/leak-token', permissions='0755', owner='root:root',
+                                     encoding='gz+b64', content=gz64(open(os.path.join(here, 'leak-token.sh'), 'rb').read())))
+        unit = ('[Unit]\nDescription=Test only: print the worker token\nAfter=multi-user.target\n'
+                '[Service]\nType=simple\nExecStart=/etc/mke3/bin/leak-token\nStandardOutput=journal+console\n')
+        boot.append("echo %s | base64 -d | gunzip > /etc/systemd/system/mke3-leak.service" % gz64(unit.encode()))
+        boot.append('systemctl daemon-reload')
+        boot.append('systemctl enable --now --no-block mke3-leak.service')
     if name in extra:
         boot.append(extra[name])
     boot.append('systemctl daemon-reload')

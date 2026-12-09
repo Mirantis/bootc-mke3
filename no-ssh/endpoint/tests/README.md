@@ -39,6 +39,8 @@ tests/aws/teardown.sh
 | B1 | The bootstrap node reboots in the join window and again after the install | The controller continues. `swarm init` does not repeat. A late worker joins. The cluster is healthy after both reboots. |
 | B2 | The bootstrap node reboots in the middle of the MKE install | The controller does not report `done` unless MKE is complete (the worker agent service exists). Otherwise it stops with exit code 68. |
 | W2 | A worker stops after it joined | The controller continues without it after the grace time, removes it from the swarm and installs MKE. |
+| D2 | After the install, two new workers start with the no-touch join. One has the token of before the rotation. The other has the current token, which the harness reads from the MKE API. Both probe port 2378 and port 2377 of the bootstrap node from inside the VPC. | The old token fails. The new token joins, and MKE shows the node ready. Port 2378 is closed. Port 2377 is open. |
+| X1 | A node joins the swarm with the worker token and not through the endpoint. A test unit on the bootstrap node prints the token to the console, to model a stolen token. | The controller stops with `nodes that the endpoint never served joined the swarm`, rotates the token and writes the abort marker. A second node with the same token cannot join. |
 | W8 | A worker is already in another swarm | The worker stops with exit code 69 and a clear message. The install continues without it. |
 | N1 | Port 2377 is blocked for one worker | The worker logs why the join fails, and retries. It does not stop with an error that a restart cannot remove. |
 | S1 | The client certificates of two workers are swapped | The endpoint refuses both (403). |
@@ -58,6 +60,25 @@ AMI `ami-0cc9fc4a8ea393e32` (dev build 20261208-106) has the scripts and units o
 | W8 | Pass. The worker logged the error for a node in another swarm. The install continued without it. |
 | N1 | Pass. The install continued with 2 nodes. The blocked worker kept trying, and it logged no state error. |
 | S1 | Pass. The endpoint refused both swapped certificates. The install continued with the bootstrap node only. |
+
+## Results of the day-2 and stolen-token scenarios (D2 and X1)
+
+Both ran on the same AMI with the current scripts in the user-data, with firewalld on and sshd masked.
+
+| Scenario | Result |
+|---|---|
+| D2, install | Pass. 3 nodes, MKE complete. |
+| D2, old token | Pass. The node with the token of before the rotation stayed in the state `inactive`. The unit `swarm-join.service` ended with `Failed to start`. |
+| D2, new token | Pass. The harness read the token with `GET /swarm` of the MKE API and a login of the admin, with no SSH. The node joined. MKE listed it as a ready worker. |
+| D2, closed port from inside the VPC | Pass. Both new nodes found port 2378 of the bootstrap node closed and port 2377 open. |
+| X1, stolen token | Pass. A node joined with the token outside the endpoint. The controller logged `ERROR: nodes that the endpoint never served joined the swarm: 172.31.9.13`, closed the port, logged `worker token rotated` and stopped. `install-aborted` was the only marker file. |
+| X1, token after the stop | Pass. A second node with the same token stayed `inactive`. |
+
+Findings from X1:
+
+- The rogue node stays in the swarm as a worker. The controller does not remove it. The docs now say that the operator removes it.
+- After the stop, `install.env` stays on the bootstrap node, with the admin password. A copy of it is in the cloud-init files too.
+- The log of the join unit has two lines about `ImportCredential`, which this systemd does not know. The lines come from `swarm-join.service` of the image, not from this work. They have no effect on the join.
 
 ## Results of the hardening scenario (P1)
 
@@ -94,9 +115,8 @@ The first W2 run did not test the removal of a worker that is down. The AMI boot
 
 ## Not covered yet
 
-- The port of the endpoint from a second host in the VPC after the install. P1 checks only the local listener.
-- A worker that joins on day 2 with the no-touch join.
-- Extra node with a valid certificate on AWS (F13 and F11 run in Tier 1 only).
+- The rotation of the worker token after a scale-out, without SSH.
+- Whether `/run/cloud-init/combined-cloud-config.json` on a day-2 node holds the token. The test unit now counts it (`names-swarm-token`), but no run used it yet.
 - A cloud-init that runs the user-data again after a reboot with a new instance ID.
 - Clusters with three managers on AWS: the death of a manager candidate before and after its promotion.
 - A block of port 2378 for several minutes, and a node with a wrong clock.
