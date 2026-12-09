@@ -57,7 +57,7 @@ gen_check_number JOIN_WINDOW "$JOIN_WINDOW" 60 86400 || exit 1
 gen_check_number MAX_FETCH "$MAX_FETCH" 1 1000 || exit 1
 [ $(( CERT_DAYS * 86400 )) -gt "$JOIN_WINDOW" ] ||
   { echo "ERROR: CERT_DAYS ($CERT_DAYS) is shorter than JOIN_WINDOW ($JOIN_WINDOW seconds)" >&2; exit 1; }
-gen_ca
+gen_ca || exit 1
 
 # The bootstrap node has the server key. The other nodes have client keys.
 gen_server_cert "$OUT/ca/${names[$boot]}" "${names[$boot]}" "$BOOTSTRAP_IP"

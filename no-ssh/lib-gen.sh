@@ -35,7 +35,8 @@ gen_check_number() {
 gen_parse_nodes() {
   local name ip role
   names=(); ips=(); roles=(); boot=-1
-  while read -r name ip role _; do
+  # The last line may have no newline. read then fails but still sets the variables.
+  while read -r name ip role _ || [ -n "${name:-}" ]; do
     case "$name" in ''|'#'*) continue ;; esac
     case "$role" in
       bootstrap) [ "$boot" -eq -1 ] || { echo "ERROR: more than one bootstrap node" >&2; return 1; }
@@ -58,6 +59,11 @@ gen_validate_nodes() {
     if [[ ! "${names[$i]}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$ ]]; then
       echo "ERROR: the node name '${names[$i]}' is not valid. Use letters, digits, dot and hyphen (63 characters at most)." >&2; return 1
     fi
+    # The names "ca" and "workers" are the file names of the CA and of the shared worker certificate.
+    # Names are compared without case, because the file system of the operator can ignore case.
+    case "${names[$i],,}" in
+      ca|workers) echo "ERROR: the node name '${names[$i]}' is reserved. Use another name." >&2; return 1 ;;
+    esac
     if [[ ! "${ips[$i]}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
       echo "ERROR: '${ips[$i]}' of ${names[$i]} is not an IPv4 address" >&2; return 1
     fi
@@ -67,7 +73,7 @@ gen_validate_nodes() {
     done
     for j in "${!names[@]}"; do
       [ "$j" -lt "$i" ] || continue
-      if [ "${names[$j]}" = "${names[$i]}" ]; then echo "ERROR: the node name '${names[$i]}' is used twice" >&2; return 1; fi
+      if [ "${names[$j],,}" = "${names[$i],,}" ]; then echo "ERROR: the node name '${names[$i]}' is used twice (names are compared without case)" >&2; return 1; fi
       if [ "${ips[$j]}" = "${ips[$i]}" ]; then echo "ERROR: the address ${ips[$i]} is used by ${names[$j]} and ${names[$i]}" >&2; return 1; fi
     done
     if [ "${roles[$i]}" != worker ]; then managers=$(( managers + 1 )); fi
@@ -78,6 +84,7 @@ gen_validate_nodes() {
 }
 
 # gen_ca: create the CA (EC P-256) in $OUT/ca if it does not exist.
+# An existing CA must stay valid for JOIN_WINDOW seconds. Otherwise the new certificates fail the TLS check.
 gen_ca() {
   cat > "$OUT/ca/ca.cnf" <<CNF
 [req]
@@ -94,6 +101,9 @@ CNF
     openssl ecparam -name prime256v1 -genkey -noout -out "$OUT/ca/ca-key.pem"
     openssl req -x509 -new -key "$OUT/ca/ca-key.pem" -config "$OUT/ca/ca.cnf" \
       -extensions v3_ca -days "$CERT_DAYS" -out "$OUT/ca/ca.pem"
+  elif ! openssl x509 -in "$OUT/ca/ca.pem" -noout -checkend "${JOIN_WINDOW:-0}" >/dev/null; then
+    echo "ERROR: the CA in $OUT/ca expires in less than ${JOIN_WINDOW:-0} seconds (the join window), or it has expired. Remove $OUT/ca or use another output directory." >&2
+    return 1
   fi
 }
 
@@ -151,6 +161,7 @@ gen_entry() {
 
 # gen_write_admin_creds: write the admin credentials file.
 gen_write_admin_creds() {
-  printf 'admin_user=%s\nadmin_pass=%s\n' "$ADMIN_USER" "$ADMIN_PASS" > "$OUT/admin-creds.txt"
+  # %q quotes the values. The file is meant to be sourced by a shell.
+  printf 'admin_user=%q\nadmin_pass=%q\n' "$ADMIN_USER" "$ADMIN_PASS" > "$OUT/admin-creds.txt"
   echo "admin credentials: $OUT/admin-creds.txt"
 }

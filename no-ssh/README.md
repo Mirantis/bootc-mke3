@@ -60,7 +60,7 @@ Follow these steps:
    ```sh
    curl -sk https://<MKE_URL>/_ping
    . out/admin-creds.txt     # sets admin_user and admin_pass
-   TOKEN=$(curl -sk https://<MKE_URL>/auth/login -d "{\"username\":\"$admin_user\",\"password\":\"$admin_pass\"}" | jq -r .auth_token)
+   TOKEN=$(jq -n --arg u "$admin_user" --arg p "$admin_pass" '{username:$u,password:$p}' | curl -sk https://<MKE_URL>/auth/login -d @- | jq -r .auth_token)
    curl -sk -H "Authorization: Bearer $TOKEN" https://<MKE_URL>/nodes | jq -r '.[] | [.Status.Addr,.Spec.Role,.Status.State] | @tsv'
    ```
 
@@ -94,9 +94,10 @@ The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tc
 3. `mke3-join-api.service` runs `socat` as an mTLS listener on `REMOTE_PORT` (default 2378). For each connection, `socat` checks that the client certificate has the signature of the CA. Then it runs the handler `/usr/libexec/mke3/join-handler`.
 4. Each other node runs `mke3-endpoint-join.service`. The service waits for a random time, then asks the endpoint for the token with `curl`. It retries until the endpoint answers. Then it runs `docker swarm join` and shreds its client key.
 5. The controller promotes the nodes that the endpoint served with the role `manager`. It promotes them one after the other and waits until each is Reachable.
-6. The controller reads the swarm with two Docker calls for each poll, so the cost does not grow with the square of the node count. It waits until the swarm has `EXPECTED_NODES` healthy nodes. Every minute it logs the nodes that are missing (see below). If `MIN_NODES` is lower, it continues without the missing workers when no new node joined for `JOIN_GRACE` seconds, or when the join time is over. It checks that each swarm node got its token from the endpoint. A node that the endpoint never served stops the install with exit code 65.
-7. The controller stops the endpoint, shreds the server key and rotates the worker token. A stolen token or certificate is then useless.
-8. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
+6. The controller reads the swarm with two Docker calls for each poll, so the cost does not grow with the square of the node count. It waits until the swarm has `EXPECTED_NODES` healthy nodes. Every minute it logs the nodes that are missing (see below). If `MIN_NODES` is lower, it continues without the missing workers when no new node joined for `JOIN_GRACE` seconds, or when the join time is over.
+7. The controller stops the endpoint, closes its port, shreds the server key and rotates the worker token. A stolen token or certificate is then useless.
+8. The controller checks that each swarm node got its token from the endpoint. The old token is dead at this point, so no node can join between the check and the install. A node that the endpoint never served stops the install with exit code 65. The controller runs this check on every start until the MKE install starts.
+9. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
 
 ## The endpoint
 
@@ -151,12 +152,14 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 | Join client | 66 | The endpoint denied the request (403). | No |
 | Join client | 69 | The node is in another swarm. | No |
 
-- On 65 and 67 the controller stops the endpoint and rotates the worker token before it stops. A token that a node or an attacker holds is then useless. A swarm that lost its quorum cannot rotate the token. The controller then logs `WARNING: the worker token was not rotated`.
-- A marker file (`/var/lib/mke3/install-aborted`) keeps the exit code over a reboot. The controller does not run again until an operator removes the file or provisions the node again.
+- On 65 and 67 the controller stops the endpoint and rotates the worker token before it stops. A token that a node or an attacker holds is then useless. A swarm that lost its quorum cannot rotate the token. The controller then logs `WARNING: the worker token was not rotated`, and it tries the rotation again at its next start.
+- Before the cleanup starts, the controller writes a pending file (`/var/lib/mke3/install-abort-pending`). If the node stops in the middle of the cleanup, the next start finishes the cleanup and does not open the endpoint again. The controller writes the final marker (`/var/lib/mke3/install-aborted`) only after the rotation worked. The marker keeps the exit code over a reboot. The controller does not run again until an operator removes the marker or provisions the node again.
 - The controller treats workers that are not healthy as missing. When `MIN_NODES` healthy nodes joined and all managers are healthy, the install continues. The controller removes the workers that are not ready from the swarm before the MKE install, because MKE waits for them. A removed worker can join later with the no-touch join.
 - After an interrupted MKE install, the controller checks two things: MKE answers on `/_ping`, and the worker agent service of MKE exists. If one is missing, the controller stops with exit code 68.
 - The join client keeps the token in a file on tmpfs (`/run/mke3/join-token`) until the node joined. A restart of the script does not ask the endpoint again. After a failed `docker swarm join`, the client leaves the half-joined state and tries again. It logs the error text of `curl` and `docker`. These texts do not contain the token.
-- The generator refuses duplicate names and addresses, addresses that are not valid, names with path or shell characters, and numbers out of range. It warns when the cluster has an even number of managers.
+- The generator refuses duplicate names and addresses, addresses that are not valid, names with path or shell characters, and numbers out of range. It compares names without case. It refuses the names `ca` and `workers`, because the files of the CA and of the shared worker certificate use them. It warns when the cluster has an even number of managers.
+- When the output directory has a CA, the generator reuses it. It stops when the CA expires inside the join window. Remove the `ca` directory or use another output directory.
+- The generator writes `admin-creds.txt` so that a shell can source it. Characters of the shell in the password stay as they are.
 
 ## Tests
 
@@ -190,7 +193,7 @@ The endpoint is closed after the install, so a new node uses the no-touch join o
 1. Read the worker token from the MKE API. The call needs an admin login:
 
    ```sh
-   TOKEN=$(curl -sk https://<mke>/auth/login -d '{"username":"admin","password":"<password>"}' | jq -r .auth_token)
+   TOKEN=$(jq -n --arg u admin --arg p '<password>' '{username:$u,password:$p}' | curl -sk https://<mke>/auth/login -d @- | jq -r .auth_token)
    curl -sk -H "Authorization: Bearer $TOKEN" https://<mke>/swarm | jq -r .JoinTokens.Worker
    ```
 
