@@ -23,6 +23,7 @@
 #   DISABLE_SSHD  1 (default) | 0
 #                 1: runcmd masks sshd.service and sshd.socket. The node then has no SSH, even after a reboot.
 #                 0: sshd stays as the image has it. Use 0 when you need SSH for troubleshooting.
+#   USERDATA_WARN_BYTES  the generator warns when a file is larger than this (default 16384, the limit of user-data in AWS EC2)
 # The image (bootc-mirantis, branch PRODENG-3894 or later) has the scripts and the systemd units.
 # The user-data holds only certificates, keys, env files and the firewalld and sshd commands.
 # WARNING: the files contain private keys and the MKE admin password.
@@ -36,6 +37,7 @@ WORKER_CERT="${WORKER_CERT:-per-node}"
 MAX_FETCH="${MAX_FETCH:-5}"
 JOIN_WINDOW="${JOIN_WINDOW:-3600}"
 EXTRA_ALLOW="${EXTRA_ALLOW:-}"
+USERDATA_WARN_BYTES="${USERDATA_WARN_BYTES:-16384}"
 INSTALL_ENV_EXTRA="${INSTALL_ENV_EXTRA:-}"
 JOIN_ENV_EXTRA="${JOIN_ENV_EXTRA:-}"
 FIREWALLD="${FIREWALLD:-on}"
@@ -128,6 +130,10 @@ for i in "${!names[@]}"; do
       printf '  - %s\n' "${run[@]}"
     fi
   } > "$f"
-  echo "wrote $f ($(wc -c < "$f") bytes)"
+  size="$(wc -c < "$f")"
+  echo "wrote $f ($size bytes)"
+  if [ "$size" -gt "$USERDATA_WARN_BYTES" ]; then
+    echo "WARNING: $f is larger than $USERDATA_WARN_BYTES bytes. AWS EC2 refuses user-data above 16384 bytes. cloud-init reads gzip data, so you can compress the file (gzip -9 -n) and pass it with fileb://." >&2
+  fi
 done
 gen_write_admin_creds

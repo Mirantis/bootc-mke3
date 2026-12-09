@@ -95,7 +95,7 @@ The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tc
 4. Each other node runs `mke3-endpoint-join.service`. The service waits for a random time, then asks the endpoint for the token with `curl`. It retries until the endpoint answers. Then it runs `docker swarm join` and shreds its client key.
 5. The controller promotes the nodes that the endpoint served with the role `manager`. It promotes them one after the other and waits until each is Reachable.
 6. The controller reads the swarm with two Docker calls for each poll, so the cost does not grow with the square of the node count. It waits until the swarm has `EXPECTED_NODES` healthy nodes. Every minute it logs the nodes that are missing (see below). If `MIN_NODES` is lower, it continues without the missing workers when no new node joined for `JOIN_GRACE` seconds, or when the join time is over.
-7. The controller stops the endpoint, closes its port, shreds the server key and rotates the worker token. A stolen token or certificate is then useless.
+7. The controller stops the endpoint, closes its port, shreds the server key and rotates the worker token. A stolen token or certificate cannot add a node after this. A node that already joined with it stays in the swarm.
 8. The controller checks that each swarm node got its token from the endpoint. After a restart of the controller, it also waits until the nodes are healthy, and removes the workers that are still down. The old token is dead at this point, so no node can join between the check and the install. A node that the endpoint never served stops the install with exit code 65. The controller runs this check on every start until the MKE install starts.
 9. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
 
@@ -130,6 +130,7 @@ Set these in the environment of `gen-userdata.sh`:
 | `FIREWALLD` | `on` | `on`: firewalld stays on. The `bootcmd` of each node opens the MKE ports of its role. It uses the firewalld services of the image, in the same zones as the Ansible path. The controller opens `REMOTE_PORT` on the bootstrap node (a runtime rule) when it starts the endpoint. It closes the port when it stops the endpoint. `off`: the `runcmd` stops and disables firewalld. |
 | `DISABLE_SSHD` | 1 | `1`: the `runcmd` masks `sshd.service` and `sshd.socket`, so the node has no SSH, also after a reboot. `0`: sshd stays as the image has it. Use `0` when you need SSH to troubleshoot. |
 | `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | The MKE login, the port of the endpoint, the lifetime of the certificates and the flags of `ucp install`. |
+| `USERDATA_WARN_BYTES` | 16384 | The generator warns when a file is larger. AWS EC2 refuses more than 16384 bytes of user-data. Compress the file with `gzip -9 -n` and pass it with `fileb://`. cloud-init reads gzip data. |
 | `EXTRA_ALLOW` | empty | More allow-file lines with the role `test`. For tests only. |
 
 ## Log lines for missing nodes
@@ -152,7 +153,7 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 | Join client | 66 | The endpoint denied the request (403). | No |
 | Join client | 69 | The node is in another swarm. | No |
 
-- On 65 and 67 the controller stops the endpoint and rotates the worker token before it stops. A token that a node or an attacker holds is then useless. A swarm that lost its quorum cannot rotate the token. The controller then logs `WARNING: the worker token was not rotated`, and it tries the rotation again at its next start.
+- On 65 and 67 the controller stops the endpoint and rotates the worker token before it stops. A token that a node or an attacker holds cannot add a node any more. A node that already joined stays in the swarm, and the controller does not remove it. A swarm that lost its quorum cannot rotate the token. The controller then logs `WARNING: the worker token was not rotated`, and it tries the rotation again at its next start.
 - Before the cleanup starts, the controller writes a pending file (`/var/lib/mke3/install-abort-pending`). If the node stops in the middle of the cleanup, the next start finishes the cleanup and does not open the endpoint again. The controller writes the final marker (`/var/lib/mke3/install-aborted`) only after the rotation worked. The marker keeps the exit code over a reboot. The controller does not run again until an operator removes the marker or provisions the node again.
 - The controller treats workers that are not healthy as missing. When `MIN_NODES` healthy nodes joined and all managers are healthy, the install continues. The controller removes the workers that are not ready from the swarm before the MKE install, because MKE waits for them. A removed worker can join later with the no-touch join.
 - After an interrupted MKE install, the controller checks two things: MKE answers on `/_ping`, and the worker agent service of MKE exists. If one is missing, the controller stops with exit code 68.
