@@ -1,6 +1,0 @@
-#!/bin/bash
-# Stub of curl for the controller: the MKE ping succeeds when the fake install finished.
-case "$*" in
-  *_ping*) [ -f /t/ucp-complete ] && exit 0 || exit 22 ;;
-  *) exec /usr/bin/curl "$@" ;;
-esac

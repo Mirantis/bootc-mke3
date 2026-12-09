@@ -27,7 +27,7 @@ The push and pull designs do not use firewalld. Their user-data disables firewal
 | Repository | Content |
 |---|---|
 | `bootc-mke3` (this directory) | The generator of the provisioning input and the documents. The generator is operator tooling. It does not go into the image. |
-| `bootc-mirantis` | The units and scripts of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). |
+| `bootc-mirantis` | The units and scripts of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). The tests of the endpoint design are in `automation/test/no-ssh/`. |
 
 With an image that has the units, run the generator with `IMAGE_UNITS=1`. The user-data then holds only certificates, keys and env files. The units are enabled in the image. Each unit has a `ConditionPathExists=` on its input file, so a node without input does nothing.
 

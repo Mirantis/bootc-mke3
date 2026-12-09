@@ -90,7 +90,9 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 
 ## Tests
 
-The directory `tests/` has local tests (Docker only) and AWS tests. See `tests/README.md`.
+The tests are in the repository `bootc-mirantis`, directory `automation/test/no-ssh/`. They test the scripts of the image. The directory has local tests (Docker only) and AWS tests. See `automation/test/no-ssh/README.md` in that repository. The tests of the generator and the AWS tests need a checkout of this repository (`BOOTC_MKE3_DIR`).
+
+The scripts in `files/` are copies of the scripts in `bootc/mke3/static/` of `bootc-mirantis`. The copy in `bootc-mirantis` is the master, and the tests run against it. Update `files/` from it, or the generator with `IMAGE_UNITS=0` puts old scripts in the user-data.
 
 ## What the image has and what you supply
 
