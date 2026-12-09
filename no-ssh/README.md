@@ -7,7 +7,66 @@ Earlier versions of this POC had two more designs. In the push design, the boots
 > [!WARNING]
 > This POC is not secure. The user-data contains private keys and the MKE admin password. Use the POC only in a test network.
 
-firewalld stays on by default (see `FIREWALLD` in the section "Use"). The runs in `TEST-RESULTS.md` ran with firewalld off, unless the text says otherwise. The runs in `automation/test/no-ssh/` of `bootc-mirantis` ran with firewalld on.
+firewalld stays on by default (see `FIREWALLD` in "Settings of the generator"). The runs in `TEST-RESULTS.md` ran with firewalld off, unless the text says otherwise. The runs in `automation/test/no-ssh/` of `bootc-mirantis` ran with firewalld on.
+
+## Quick start
+
+You need these things before you start:
+
+- An image from `bootc-mirantis` that has the endpoint scripts and units. Build it from the branch `PRODENG-3894`, at commit `1fae774` or later. On a node of the image, `ls /usr/libexec/mke3/` must list `endpoint-install`, `endpoint-join` and `join-handler`. An image from before the branch does not work. An image from before commit `1fae774` has no firewalld support in the controller. With such an image, set `FIREWALLD=off`.
+- A cloud image with cloud-init (AMI or QCOW2). Bare metal is not tested.
+- A fixed IPv4 address for each node. The endpoint accepts a request from a node only from its address. This must be the address that the node uses to reach the bootstrap node.
+- On your machine: a checkout of this repository, and `bash`, `openssl`, `gzip` and `base64`.
+
+Follow these steps:
+
+1. Write the list of nodes. Copy `nodes.conf.example`, and set the name, the address and the role of each node. Use exactly one `bootstrap` node. The bootstrap node is also a manager. Use an odd number of managers in total (1, 3 or 5):
+
+   ```
+   # <name> <ip> <role>
+   mke-boot  172.31.0.10  bootstrap
+   mke-mgr2  172.31.0.11  manager
+   mke-mgr3  172.31.0.12  manager
+   mke-wrk1  172.31.0.20  worker
+   mke-wrk2  172.31.0.21  worker
+   ```
+
+2. Let the network pass the traffic between the nodes. In AWS, the security group must allow all traffic between its members. At the least, it must allow `2377/tcp`, `2378/tcp` and the MKE ports. Also let your machine reach `443/tcp` of the bootstrap node.
+
+3. Generate the user-data. `MKE_URL` is the address that you use to open MKE. The install adds it to the certificate of MKE (`--san`). It is the address of the bootstrap node, or of a load balancer in front of the managers:
+
+   ```sh
+   MKE_URL=172.31.0.10 ./gen-userdata.sh nodes.conf out/
+   ```
+
+   The directory `out/` has one `<name>.cloud-config.yaml` for each node, the CA, and `admin-creds.txt`. All of these files hold secrets (keys or the admin password). Keep `out/` private.
+
+4. Start every node with its own file as user-data. The nodes can start in any order. Start all of them inside the join window (`JOIN_WINDOW`, default one hour). In AWS:
+
+   ```sh
+   aws ec2 run-instances --image-id <ami> --instance-type <type> --subnet-id <subnet> \
+     --private-ip-address 172.31.0.10 --security-group-ids <sg> \
+     --user-data fileb://out/mke-boot.cloud-config.yaml
+   ```
+
+5. Watch the bootstrap node. Its console shows lines that start with `endpoint-install:`. The install is complete when the console shows `endpoint-install: done`. In the AWS tests this took about 7 minutes after the start of the bootstrap node. The other nodes log `endpoint-join: done` when they have joined. The EC2 console shows only the last 64 KB, so read it from time to time:
+
+   ```sh
+   aws ec2 get-console-output --instance-id <id> --latest --output text | grep 'endpoint-'
+   ```
+
+6. Check the cluster. MKE answers with `OK`, and all nodes are `ready`:
+
+   ```sh
+   curl -sk https://<MKE_URL>/_ping
+   . out/admin-creds.txt     # sets admin_user and admin_pass
+   TOKEN=$(curl -sk https://<MKE_URL>/auth/login -d "{\"username\":\"$admin_user\",\"password\":\"$admin_pass\"}" | jq -r .auth_token)
+   curl -sk -H "Authorization: Bearer $TOKEN" https://<MKE_URL>/nodes | jq -r '.[] | [.Status.Addr,.Spec.Role,.Status.State] | @tsv'
+   ```
+
+7. Remove `out/` or keep it in a safe place. It holds the admin password and keys. The cloud-init copies of the user-data on the nodes also hold secrets (see "Limits of this design").
+
+If the install stops, read the exit code in "Exit codes and behavior on failure". To add a node later, see "Add a node after the install (day 2)".
 
 ## Layout
 
@@ -57,15 +116,9 @@ The allow file has one line for each client: `<common name> <ip[,ip...]> <role> 
 
 `mke3-join-api.service` has no privileges: `DynamicUser`, an empty capability set, `ProtectSystem=strict`, `NoNewPrivileges` and the other settings in the unit file. It reads the token and the allow file through `LoadCredential=`. `max-children=32` limits parallel connections. `RuntimeMaxSec` (`JOIN_WINDOW`, default 3600 s) stops the endpoint if the controller fails. Nothing enables the unit at boot.
 
-## Use
+## Settings of the generator
 
-1. Copy `nodes.conf.example` and set the node names, IP addresses and roles. Use exactly one `bootstrap` node. Every node needs its IPv4 address. The endpoint accepts a request from a node only from that address. The address must be the one that the node uses to reach the bootstrap node.
-2. Run `MKE_URL=<mke endpoint> ./gen-userdata.sh nodes.conf out/`.
-3. Start each node with `out/<name>.cloud-config.yaml` as user-data. The image must be a cloud image (AMI or QCOW2). The nodes can start in any order and at any time during the join window.
-4. Let the network pass the traffic between the nodes. In AWS, the security group must allow `REMOTE_PORT/tcp`, `2377/tcp` and the other MKE ports between the nodes. firewalld stays on by default (see `FIREWALLD`).
-5. Read the progress in the console output of the bootstrap node. The admin credentials are in `out/admin-creds.txt`.
-
-Settings for `gen-userdata.sh` (environment):
+Set these in the environment of `gen-userdata.sh`:
 
 | Variable | Default | Meaning |
 |---|---|---|
