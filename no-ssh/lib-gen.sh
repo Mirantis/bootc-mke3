@@ -17,6 +17,10 @@ gen_init() {
   CERT_DAYS="${CERT_DAYS:-30}"
   MKE_FLAGS="${MKE_FLAGS:---default-node-orchestrator=kubernetes --nodeport-range=32768-35535 --force-minimums}"
   gen_check_number REMOTE_PORT "$REMOTE_PORT" 1 65535 || return 1
+  # Swarm listens on these ports of the bootstrap node before the endpoint starts. The endpoint could not bind to them.
+  case "$REMOTE_PORT" in
+    2377|7946) echo "ERROR: REMOTE_PORT $REMOTE_PORT is a port of Swarm (2377/tcp, 7946/tcp and udp). Use another port." >&2; return 1 ;;
+  esac
   gen_check_number CERT_DAYS "$CERT_DAYS" 1 3650 || return 1
   case "$ADMIN_PASS" in *$'\n'*|*$'\r'*) echo "ERROR: ADMIN_PASS must not contain a newline" >&2; return 1 ;; esac
   case "$ADMIN_USER" in ''|*[!A-Za-z0-9._-]*) echo "ERROR: ADMIN_USER must have only letters, digits, dot, underscore and hyphen" >&2; return 1 ;; esac
@@ -26,8 +30,9 @@ gen_init() {
 
 # gen_check_number <name> <value> <min> <max>: succeed when the value is an integer in the range.
 gen_check_number() {
-  if [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge "$3" ] && [ "$2" -le "$4" ]; then return 0; fi
-  echo "ERROR: $1 must be a number from $3 to $4 (got '$2')" >&2; return 1
+  # A number with a leading zero is an octal number for the arithmetic of Bash. Refuse it.
+  if [[ "$2" =~ ^(0|[1-9][0-9]*)$ ]] && [ "$2" -ge "$3" ] && [ "$2" -le "$4" ]; then return 0; fi
+  echo "ERROR: $1 must be a number from $3 to $4, without a leading zero (got '$2')" >&2; return 1
 }
 
 # gen_parse_nodes: read "<name> <ip> <bootstrap|manager|worker>" lines from NODES_CONF.
@@ -70,6 +75,8 @@ gen_validate_nodes() {
     IFS=. read -ra octets <<< "${ips[$i]}"
     for o in "${octets[@]}"; do
       if [ "$((10#$o))" -gt 255 ]; then echo "ERROR: '${ips[$i]}' of ${names[$i]} is not an IPv4 address (octet above 255)" >&2; return 1; fi
+      # The endpoint compares the text of the address with the source address of the connection. 10.0.0.01 would never match.
+      if [[ ! "$o" =~ ^(0|[1-9][0-9]*)$ ]]; then echo "ERROR: '${ips[$i]}' of ${names[$i]} has an octet with a leading zero. Write the address without leading zeros." >&2; return 1; fi
     done
     for j in "${!names[@]}"; do
       [ "$j" -lt "$i" ] || continue
