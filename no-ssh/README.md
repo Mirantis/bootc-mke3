@@ -7,7 +7,7 @@ Earlier versions of this POC had two more designs. In the push design, the boots
 > [!WARNING]
 > This POC is not secure. The user-data contains private keys and the MKE admin password. Use the POC only in a test network.
 
-firewalld stays on by default (see `FIREWALLD` in "Settings of the generator"). The runs in `TEST-RESULTS.md` ran with firewalld off, unless the text says otherwise. The runs in `automation/test/no-ssh/` of `bootc-mirantis` ran with firewalld on.
+firewalld stays on by default (see `FIREWALLD` in "Settings of the generator").
 
 ## Quick start
 
@@ -75,7 +75,6 @@ If the install stops, read the exit code in "Exit codes and behavior on failure"
 | `gen-userdata.sh` | The generator. It writes the certificates and one cloud-config file for each node. |
 | `lib-gen.sh` | The functions of the generator: certificates, input checks, firewalld rules. |
 | `nodes.conf.example` | An example of the node list. |
-| `TEST-RESULTS.md` | The results of the runs of the POC and of the image. |
 
 ## Where the code lives
 
@@ -161,7 +160,7 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 
 ## Tests
 
-The tests are in the repository `bootc-mirantis`, directory `automation/test/no-ssh/`. They test the scripts of the image. The directory has local tests (Docker only) and AWS tests. See `automation/test/no-ssh/README.md` in that repository. The results of the runs are in `TEST-RESULTS.md`. The tests of the generator and the AWS tests need a checkout of this repository (`BOOTC_MKE3_DIR`).
+The tests are in the repository `bootc-mirantis`, directory `automation/test/no-ssh/`. They test the scripts of the image. The directory has local tests (Docker only) and AWS tests. See `automation/test/no-ssh/README.md` in that repository. The tests of the generator and the AWS tests need a checkout of this repository (`BOOTC_MKE3_DIR`).
 
 ## What the image has and what you supply
 
