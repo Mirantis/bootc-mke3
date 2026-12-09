@@ -1,6 +1,6 @@
-# Endpoint design
+# SSH-free install: the endpoint
 
-This is the primary design. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. The endpoint serves one read-only operation. No node has a Docker API listener, and Docker does not restart. For the comparison with the push and pull designs, see the [main README](../README.md).
+Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. The endpoint serves one read-only operation. No node has a Docker API listener, and Docker does not restart. For the layout of this directory and the test results, see the [main README](../README.md).
 
 ## Scripts and units
 
@@ -58,7 +58,7 @@ Settings for `gen-userdata.sh` (environment):
 | `FIREWALLD` | `on` | `on`: firewalld stays on. The `bootcmd` of each node opens the MKE ports of its role. It uses the firewalld services of the image, in the same zones as the Ansible path. The controller opens `REMOTE_PORT` on the bootstrap node (a runtime rule) when it starts the endpoint. It closes the port when it stops the endpoint. `off`: the `runcmd` stops and disables firewalld. |
 | `DISABLE_SSHD` | 1 | `1`: the `runcmd` masks `sshd.service` and `sshd.socket`, so the node has no SSH, also after a reboot. `0`: sshd stays as the image has it. Use `0` when you need SSH to troubleshoot. |
 | `IMAGE_UNITS` | 0 | `1`: the image has the scripts and the units (`bootc-mirantis`). The user-data then holds only certificates, keys and env files. `0`: the user-data also holds the scripts and the units. |
-| `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | Same as in the other designs. |
+| `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | The MKE login, the port of the endpoint, the lifetime of the certificates and the flags of `ucp install`. |
 | `EXTRA_ALLOW` | empty | More allow-file lines with the role `test`. For tests only. |
 
 ## Log lines for missing nodes

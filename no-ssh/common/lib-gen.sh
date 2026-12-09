@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # The sourcing scripts use the variables that this file sets.
-# POC: shared functions for push/gen-userdata.sh and pull/gen-userdata.sh.
+# POC: functions for endpoint/gen-userdata.sh.
 # Source this file. The file sets no shell options.
 # WARNING: the generated files contain private keys and the MKE admin password.
-
-COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # gen_init <usage text> <nodes.conf> <output dir>
 # The function sets NODES_CONF, OUT and the defaults for the other settings.
@@ -126,20 +124,6 @@ extendedKeyUsage = serverAuth
 subjectAltName = IP:$3"
 }
 
-# gen_docker_files <work dir>: write the Docker daemon files for a node with a TLS listener.
-gen_docker_files() {
-  sed "s/@REMOTE_PORT@/$REMOTE_PORT/" "$COMMON_DIR/files/docker.socket.d-mke3-remote.conf" > "$1/socket-dropin.conf"
-  cat > "$1/daemon.json" <<JSON
-{
-  "tls": true,
-  "tlsverify": true,
-  "tlscacert": "/etc/docker/tls/ca.pem",
-  "tlscert": "/etc/docker/tls/server-cert.pem",
-  "tlskey": "/etc/docker/tls/server-key.pem"
-}
-JSON
-}
-
 # gen_firewall_bootcmd <role>: print the bootcmd items that open the MKE ports in firewalld.
 # They are the firewalld services of the image, in the same zones as the Ansible path
 # (ansible/tasks/mke-open-ports-tasks.yml). The bootstrap node and the managers use the manager services.
@@ -163,18 +147,6 @@ gen_entry() {
   else data="$(base64 < "$3" | tr -d '\n')"; fi
   printf '  - path: %s\n    permissions: "%s"\n    owner: root:root\n    encoding: %s\n    content: %s\n' \
     "$1" "$2" "$enc" "$data"
-}
-
-# gen_docker_entries <work dir> <server cert prefix>: print the write_files items
-# for a node with a TLS listener, including the close script.
-gen_docker_entries() {
-  gen_entry /etc/docker/tls/ca.pem 0644 "$OUT/ca/ca.pem"
-  gen_entry /etc/docker/tls/server-cert.pem 0644 "$2-cert.pem"
-  gen_entry /etc/docker/tls/server-key.pem 0600 "$2-key.pem"
-  gen_entry /etc/docker/daemon.json 0644 "$1/daemon.json"
-  gen_entry /etc/systemd/system/docker.socket.d/10-mke3-remote.conf 0644 "$1/socket-dropin.conf"
-  gen_entry /etc/mke3/close-docker-api.sh 0700 "$COMMON_DIR/files/mke3-close-docker-api.sh" gz
-  gen_entry /etc/systemd/system/mke3-close-docker-api.service 0644 "$COMMON_DIR/files/mke3-close-docker-api.service"
 }
 
 # gen_write_admin_creds: write the admin credentials file.

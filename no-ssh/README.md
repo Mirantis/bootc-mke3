@@ -1,108 +1,44 @@
 # POC: install a bootc-mke3 cluster without SSH
 
-This POC installs a cluster from one bootstrap manager. The POC has three designs. The **endpoint design is the primary design**. The push and pull designs stay in the repository as records of the other options.
+This POC installs a cluster from one bootstrap manager. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
 
-- Endpoint design (primary): each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
-- Push design: the bootstrap node calls the Docker API of each other node.
-- Pull design: each other node calls the Docker API of the bootstrap node.
-
-In the push and pull designs, the bootstrap node closes the Docker API after the join and installs MKE.
+Earlier versions of this POC had two more designs. In the push design, the bootstrap node called the Docker API of each other node. In the pull design, each other node called the Docker API of the bootstrap node. Both designs left a root-equivalent Docker API open until a close step, and both restarted Docker. They are removed. They are in the history of this repository, in commit `417d108`.
 
 > [!WARNING]
-> This POC is not secure. The user-data contains private keys and the MKE admin password. In the push and pull designs, a Docker API is a root-equivalent remote channel until the close step. Use the POC only in a test network.
+> This POC is not secure. The user-data contains private keys and the MKE admin password. Use the POC only in a test network.
 
-The push and pull designs do not use firewalld. Their user-data disables firewalld on every node. The endpoint design keeps firewalld on by default (see `endpoint/README.md`). The test runs in the sections below ran with firewalld off.
+firewalld stays on by default (see `endpoint/README.md`). The test runs in the sections below ran with firewalld off, unless the text says otherwise. The runs in `automation/test/no-ssh/` of `bootc-mirantis` ran with firewalld on.
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `push/` | Push design. The bootstrap node calls the Docker API of each other node. See `push/README.md`. |
-| `pull/` | Pull design. Each other node calls the Docker API of the bootstrap node. See `pull/README.md`. |
-| `endpoint/` | Endpoint design (primary). Each other node gets the worker token from a small mTLS endpoint on the bootstrap node. See `endpoint/README.md`. |
-| `common/` | The code that the designs share: the generator functions, the close script and the Docker socket drop-in. The endpoint design uses only the generator functions. |
+| `endpoint/` | The generator of the user-data (`gen-userdata.sh`), the scripts and units, and the design. See `endpoint/README.md`. |
+| `common/` | `lib-gen.sh`: the functions of the generator (certificates, input checks, firewalld rules). |
 
 ## Where the code lives
 
 | Repository | Content |
 |---|---|
 | `bootc-mke3` (this directory) | The generator of the provisioning input and the documents. The generator is operator tooling. It does not go into the image. |
-| `bootc-mirantis` | The units and scripts of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). The tests of the endpoint design are in `automation/test/no-ssh/`. |
+| `bootc-mirantis` | The units and scripts of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). The tests are in `automation/test/no-ssh/`. |
 
 With an image that has the units, run the generator with `IMAGE_UNITS=1`. The user-data then holds only certificates, keys and env files. The units are enabled in the image. Each unit has a `ConditionPathExists=` on its input file, so a node without input does nothing.
 
-Without the units in the image (an older AMI), run the generator with `IMAGE_UNITS=0` (default). The user-data then also holds the scripts and the units. The push and pull designs always put their scripts and units in the user-data.
+Without the units in the image (an older AMI), run the generator with `IMAGE_UNITS=0` (default). The user-data then also holds the scripts and the units.
 
-## Design choice: push, pull or endpoint
-
-| | Push | Pull | Endpoint |
-|---|---|---|---|
-| What the nodes call or serve | A Docker API listener on each other node | A Docker API listener on the bootstrap node | A token endpoint on the bootstrap node. No Docker API listener. |
-| Client of the call | The bootstrap node | Each other node | Each other node |
-| Who runs `swarm join` | The bootstrap node, through the API of the node | The node, with a token from the bootstrap node | The node, with a token from the bootstrap node |
-| What a stolen user-data gives | Bootstrap: root on all nodes. Node: only its server key. | Node: root on the bootstrap node. | Node: the worker token while the endpoint is open. Never root. |
-| Private key in user-data | Client key on the bootstrap node. Server key on each node. | Server key on the bootstrap node. Client key on each node. | Server key on the bootstrap node. Client key on each node. |
-| Limit for one certificate | None | None | Allowed source address and a request limit for each certificate. |
-| Docker restarts | On every node, one after the other | On the bootstrap node, once | Never |
-| Close step | A restart of Docker on each node, about 25 s for each node | A restart of Docker on the bootstrap node | Stop one service, shred the key, rotate the token |
-| Start order of the nodes | The bootstrap node waits for each node. | Any order | Any order, at any time in the join window |
-| Node IP addresses known in advance | Required | Required in the current script | Required. The endpoint checks the source address. |
-| New component | Close script on each node | Close script on the bootstrap node | `socat` unit and handler on the bootstrap node |
-| Who promotes the managers | The bootstrap node | The bootstrap node | The bootstrap node, by the role in the allow file |
-| Missing workers | The install fails | The install fails | Optional: continue with `MIN_NODES` nodes. The log names the missing nodes. |
-
-In all designs, the swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tcp` of the bootstrap node must accept connections from all nodes. Swarm does not use `REMOTE_PORT` (default 2378). Swarm uses `2377/tcp`, `7946/tcp+udp` and `4789/udp`.
-
-## How the push and pull designs close the Docker API
-
-The Docker daemon keeps its TCP listener until Docker restarts. Other methods do not work:
-
-- Stopping `docker.socket` also stops `docker.service`.
-- A second socket unit does not help, because the daemon keeps the file descriptor.
-
-So `mke3-close-docker-api.service` removes the `docker.socket` drop-in and `daemon.json`, shreds the server key and restarts Docker. The push and pull designs close the API before the MKE install. The restart of Docker then does not interrupt MKE containers. The unit waits for `mke-images.service`, because the restart of Docker also restarts that unit.
-
-A promoted manager joins the raft group of the swarm. Docker must not restart on the node before the manager is Reachable. The push and pull designs wait for this. The endpoint design never restarts Docker, but it also waits for each promoted manager.
+The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tcp` of the bootstrap node must accept connections from all nodes. Swarm does not use `REMOTE_PORT` (default 2378). Swarm uses `2377/tcp`, `7946/tcp+udp` and `4789/udp` between the nodes.
 
 ## Limits of the POC
 
 - The generated files must have the node IP addresses before the nodes start. The Terraform AWS module does not set the IP addresses. Create the nodes in two steps, or use static addresses.
-- Until the close step, only the network can limit access to the Docker API.
 - The services do not run the post-install steps (controllers, hardening, calico patch). The services end after `ucp install`.
 - If `ucp install` fails, the service stops with exit code 64 and does not restart. Remove the leftover `com.docker.ucp.config` Docker config object before you try again.
-- The restart of Docker also restarts `mke-images.service`. The unit loads the controller images again. This is harmless.
-- A cluster with two managers loses its quorum while one manager restarts. Use three managers or more.
-- The user-data still holds the keys and the admin password in plain text. The keys are useless after the close step. The admin password stays valid.
+- A cluster with two managers loses its quorum if one of them fails. Use three managers or more.
+- The user-data still holds the keys and the admin password in plain text. The keys are useless after the endpoint closes. The admin password stays valid.
 - For bare metal, put the same files in the kickstart `%post`. The scripts and the units do not need cloud-init.
-- The designs duplicate a few helper functions in their install scripts.
 
 ## Tests that ran
-
-Common:
-
-- `shellcheck` accepts all scripts.
-- The cloud-config files of both designs are valid YAML. The decoded files are correct. `openssl verify` accepts all certificates.
-- After the move of the shared code to `common/`, the push generator writes the same files as before. All files except the PEM files are identical.
-
-Push design:
-
-- An early version of `bootstrap-install.sh` ran against two `docker:dind` nodes with the real TLS listener settings. Docker rejected a client without a certificate.
-- AWS, `ami-0bae17be7e8f11150` (Rocky 9.8, MCR 29.9.2, MKE 3.9.9), us-east-2. Three nodes: one bootstrap, one manager and one worker. firewalld was disabled. No SSH was used.
-  - The `docker.socket` drop-in worked. The daemon applied the TLS settings to the TCP socket.
-  - The service ended with `bootstrap-install: done` at about 600 seconds after boot. MKE reported two ready, reachable managers and one ready worker. `kubectl get nodes` showed three Ready nodes and 14 Running pods.
-- AWS, same AMI. Six nodes: three managers (one is the bootstrap node) and three workers. A small probe machine in the same subnet tried to connect to port 2378 of each node every 10 seconds. The probe wrote each change to its console.
-  - Each non-bootstrap node refused connections before the listener started, accepted them for about 1 to 2 minutes, and refused them again after the close step. The port stayed closed at the end on all six nodes. The bootstrap node never accepted connections.
-  - The control port 22 stayed open on all nodes.
-  - The service ended with `bootstrap-install: done` at about 610 seconds after boot. MKE reported three managers (ready, reachable) and three ready workers. `kubectl get nodes` showed six Ready nodes and 21 Running pods.
-- A first run on AWS failed. The script restarted Docker on the new manager less than one second after `docker node promote`. The swarm then had no leader and never recovered. The script now waits until the promoted manager is Reachable before it closes the API.
-
-Pull design:
-
-- `pull-join.sh` ran in two `docker:dind` nodes against a `docker:dind` bootstrap node with a TLS listener. Both nodes joined with a token from the bootstrap node. The script shredded the client keys. The swarm reported the address of each node as the address that the node advertised.
-- AWS, same AMI. Six nodes: three managers (one is the bootstrap node) and three workers. The workers and managers started first. The bootstrap node started last. No SSH was used. MKE reported three managers (ready, reachable) and three ready workers. `kubectl get nodes` showed six Ready nodes and 21 Running pods.
-  - A small probe machine in the same subnet tried to connect to port 2378 of each node every 5 seconds. The five other nodes never accepted connections. The bootstrap node refused connections before its listener started. It accepted connections from 21:13:30 to 21:13:56, and refused them again after that. The port stayed closed at the end. Port 22 stayed open on all nodes.
-  - All five other nodes logged `pull-join: done` between 266 and 271 seconds after their boot. Each node started its join service up to 40 seconds apart, and all nodes joined inside the 26 seconds of the open window.
-  - The bootstrap node logged `pull-install: done` at 553 seconds after boot. The console buffer kept only this last line of its log.
 
 Endpoint design:
 
