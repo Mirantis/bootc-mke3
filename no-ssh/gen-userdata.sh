@@ -23,10 +23,8 @@
 #   DISABLE_SSHD  1 (default) | 0
 #                 1: runcmd masks sshd.service and sshd.socket. The node then has no SSH, even after a reboot.
 #                 0: sshd stays as the image has it. Use 0 when you need SSH for troubleshooting.
-#   IMAGE_UNITS   1: the image ships the scripts and units (bootc-mirantis, PRODENG-3891).
-#                 The user-data then holds only certificates, keys and env files.
-#                 0 (default): the user-data also holds the scripts and the units.
-#                 Use 0 with an image that does not have the units.
+# The image (bootc-mirantis, branch PRODENG-3894 or later) has the scripts and the systemd units.
+# The user-data holds only certificates, keys, env files and the firewalld and sshd commands.
 # WARNING: the files contain private keys and the MKE admin password.
 set -euo pipefail
 
@@ -40,12 +38,10 @@ JOIN_WINDOW="${JOIN_WINDOW:-3600}"
 EXTRA_ALLOW="${EXTRA_ALLOW:-}"
 INSTALL_ENV_EXTRA="${INSTALL_ENV_EXTRA:-}"
 JOIN_ENV_EXTRA="${JOIN_ENV_EXTRA:-}"
-IMAGE_UNITS="${IMAGE_UNITS:-0}"
 FIREWALLD="${FIREWALLD:-on}"
 DISABLE_SSHD="${DISABLE_SSHD:-1}"
 case "$FIREWALLD" in on|off) ;; *) echo "ERROR: FIREWALLD must be on or off" >&2; exit 1 ;; esac
 case "$DISABLE_SSHD" in 0|1) ;; *) echo "ERROR: DISABLE_SSHD must be 0 or 1" >&2; exit 1 ;; esac
-case "$IMAGE_UNITS" in 0|1) ;; *) echo "ERROR: IMAGE_UNITS must be 0 or 1" >&2; exit 1 ;; esac
 case "$WORKER_CERT" in per-node|shared) ;; *) echo "ERROR: WORKER_CERT must be per-node or shared" >&2; exit 1 ;; esac
 gen_parse_nodes
 managers=0
@@ -99,8 +95,6 @@ printf '%s=%q\n' BOOTSTRAP_IP "$BOOTSTRAP_IP" REMOTE_PORT "$REMOTE_PORT" > "$WOR
     MKE_URL "$MKE_URL" ADMIN_USER "$ADMIN_USER" ADMIN_PASS "$ADMIN_PASS" MKE_FLAGS "$MKE_FLAGS"
   [ -z "$INSTALL_ENV_EXTRA" ] || printf '%s\n' "$INSTALL_ENV_EXTRA"
 } > "$WORK/install.env"
-sed "s/@JOIN_WINDOW@/$JOIN_WINDOW/" "$HERE/files/mke3-join-api.service" > "$WORK/mke3-join-api.service"
-# The POC copy of the unit sets RuntimeMaxSec from the generator. The image unit gets it from the controller.
 
 for i in "${!names[@]}"; do
   name="${names[$i]}"
@@ -115,12 +109,6 @@ for i in "${!names[@]}"; do
       gen_entry /etc/mke3/join/allow 0600 "$WORK/allow"
       gen_entry /etc/mke3/join/api.env 0644 "$WORK/api.env"
       gen_entry /etc/mke3/install/install.env 0600 "$WORK/install.env"
-      if [ "$IMAGE_UNITS" = 0 ]; then
-        gen_entry /etc/mke3/join/join-handler.sh 0755 "$HERE/files/join-handler.sh" gz
-        gen_entry /etc/systemd/system/mke3-join-api.service 0644 "$WORK/mke3-join-api.service"
-        gen_entry /etc/mke3/install/endpoint-install.sh 0700 "$HERE/files/endpoint-install.sh" gz
-        gen_entry /etc/systemd/system/mke3-endpoint-install.service 0644 "$HERE/files/mke3-endpoint-install.service"
-      fi
     else
       if [ "$WORKER_CERT" = shared ] && [ "${roles[$i]}" = worker ]; then prefix="$OUT/ca/workers"; else prefix="$OUT/ca/$name"; fi
       printf 'BOOTSTRAP_IP=%q\nREMOTE_PORT=%q\nNODE_IP=%q\nTLS_DIR=/etc/mke3/join-client/tls\n' \
@@ -130,23 +118,11 @@ for i in "${!names[@]}"; do
       gen_entry /etc/mke3/join-client/tls/client-cert.pem 0644 "$prefix-cert.pem"
       gen_entry /etc/mke3/join-client/tls/client-key.pem 0600 "$prefix-key.pem"
       gen_entry /etc/mke3/join-client/join.env 0600 "$WORK/join.env"
-      if [ "$IMAGE_UNITS" = 0 ]; then
-        gen_entry /etc/mke3/join-client/endpoint-join.sh 0700 "$HERE/files/endpoint-join.sh" gz
-        gen_entry /etc/systemd/system/mke3-endpoint-join.service 0644 "$HERE/files/mke3-endpoint-join.service"
-      fi
     fi
     [ "$FIREWALLD" = off ] || { echo "bootcmd:"; gen_firewall_bootcmd "${roles[$i]}"; }
     run=()
     [ "$FIREWALLD" = on ] || run+=("systemctl disable --now firewalld")
     [ "$DISABLE_SSHD" = 0 ] || run+=("systemctl mask --now sshd.service sshd.socket")
-    if [ "$IMAGE_UNITS" = 0 ]; then
-      run+=("systemctl daemon-reload")
-      if [ "$i" -eq "$boot" ]; then
-        run+=("systemctl enable --now --no-block mke3-endpoint-install.service")
-      else
-        run+=("systemctl enable --now --no-block mke3-endpoint-join.service")
-      fi
-    fi
     if [ "${#run[@]}" -gt 0 ]; then
       echo "runcmd:"
       printf '  - %s\n' "${run[@]}"

@@ -1,6 +1,6 @@
 # Test results of the POC
 
-These are the runs of the POC and of the image, in time order. The tests of the scripts are in `automation/test/no-ssh/` of the repository `bootc-mirantis` (see its `README.md`). The AWS results of those tests are in that README.
+These are the runs of the POC and of the image, in time order. Earlier runs used the option `IMAGE_UNITS` of the generator. The option is removed. The image always has the scripts and the units. The tests of the scripts are in `automation/test/no-ssh/` of the repository `bootc-mirantis` (see its `README.md`). The AWS results of those tests are in that README.
 
 ## Runs of the endpoint design
 

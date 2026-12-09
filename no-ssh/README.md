@@ -16,7 +16,6 @@ firewalld stays on by default (see `FIREWALLD` in the section "Use"). The runs i
 | `gen-userdata.sh` | The generator. It writes the certificates and one cloud-config file for each node. |
 | `lib-gen.sh` | The functions of the generator: certificates, input checks, firewalld rules. |
 | `nodes.conf.example` | An example of the node list. |
-| `files/` | The scripts and units of the endpoint design (copies of the image files, see "Scripts and units"). |
 | `TEST-RESULTS.md` | The results of the runs of the POC and of the image. |
 
 ## Where the code lives
@@ -24,27 +23,17 @@ firewalld stays on by default (see `FIREWALLD` in the section "Use"). The runs i
 | Repository | Content |
 |---|---|
 | `bootc-mke3` (this directory) | The generator of the provisioning input and the documents. The generator is operator tooling. It does not go into the image. |
-| `bootc-mirantis` | The units and scripts of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). The tests are in `automation/test/no-ssh/`. |
+| `bootc-mirantis` | The scripts and the systemd units of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). The tests are in `automation/test/no-ssh/`. |
 
-With an image that has the units, run the generator with `IMAGE_UNITS=1`. The user-data then holds only certificates, keys and env files. The units are enabled in the image. Each unit has a `ConditionPathExists=` on its input file, so a node without input does nothing.
-
-Without the units in the image (an older AMI), run the generator with `IMAGE_UNITS=0` (default). The user-data then also holds the scripts and the units.
+This directory has no scripts and no units. The image has them, and the units are enabled. Each unit has a `ConditionPathExists=` on its input file, so a node without input does nothing. The user-data holds only certificates, keys, env files and the firewalld and sshd commands. An image from before the branch `PRODENG-3894` does not work with this generator.
 
 The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tcp` of the bootstrap node must accept connections from all nodes. Swarm does not use `REMOTE_PORT` (default 2378). Swarm uses `2377/tcp`, `7946/tcp+udp` and `4789/udp` between the nodes.
-
-## Scripts and units
-
-The scripts and units in `files/` are the POC copy. They run from the user-data with `IMAGE_UNITS=0`. The image copy is in the `bootc-mirantis` repository. It differs in three ways:
-
-- The paths are `/usr/libexec/mke3/*`.
-- The units have `ConditionPathExists=` on the input files, and they are enabled in the image.
-- The controller sets `RuntimeMaxSec` of the endpoint in a runtime drop-in.
 
 ## How it works
 
 1. `gen-userdata.sh` creates a CA, one server certificate for the bootstrap node and one client certificate for each other node. It writes one cloud-config file for each node and an allow file for the endpoint.
 2. The bootstrap node runs `mke3-endpoint-install.service` (the controller). The controller runs `docker swarm init`. It writes the worker token to `/run/mke3/join-api/token` and starts `mke3-join-api.service`.
-3. `mke3-join-api.service` runs `socat` as an mTLS listener on `REMOTE_PORT` (default 2378). For each connection, `socat` checks that the client certificate has the signature of the CA. Then it runs `files/join-handler.sh`.
+3. `mke3-join-api.service` runs `socat` as an mTLS listener on `REMOTE_PORT` (default 2378). For each connection, `socat` checks that the client certificate has the signature of the CA. Then it runs the handler `/usr/libexec/mke3/join-handler`.
 4. Each other node runs `mke3-endpoint-join.service`. The service waits for a random time, then asks the endpoint for the token with `curl`. It retries until the endpoint answers. Then it runs `docker swarm join` and shreds its client key.
 5. The controller promotes the nodes that the endpoint served with the role `manager`. It promotes them one after the other and waits until each is Reachable.
 6. The controller reads the swarm with two Docker calls for each poll, so the cost does not grow with the square of the node count. It waits until the swarm has `EXPECTED_NODES` healthy nodes. Every minute it logs the nodes that are missing (see below). If `MIN_NODES` is lower, it continues without the missing workers when no new node joined for `JOIN_GRACE` seconds, or when the join time is over. It checks that each swarm node got its token from the endpoint. A node that the endpoint never served stops the install with exit code 65.
@@ -87,7 +76,6 @@ Settings for `gen-userdata.sh` (environment):
 | `JOIN_GRACE` | 300 | Seconds without a new node before the install continues with `MIN_NODES` nodes. |
 | `FIREWALLD` | `on` | `on`: firewalld stays on. The `bootcmd` of each node opens the MKE ports of its role. It uses the firewalld services of the image, in the same zones as the Ansible path. The controller opens `REMOTE_PORT` on the bootstrap node (a runtime rule) when it starts the endpoint. It closes the port when it stops the endpoint. `off`: the `runcmd` stops and disables firewalld. |
 | `DISABLE_SSHD` | 1 | `1`: the `runcmd` masks `sshd.service` and `sshd.socket`, so the node has no SSH, also after a reboot. `0`: sshd stays as the image has it. Use `0` when you need SSH to troubleshoot. |
-| `IMAGE_UNITS` | 0 | `1`: the image has the scripts and the units (`bootc-mirantis`). The user-data then holds only certificates, keys and env files. `0`: the user-data also holds the scripts and the units. |
 | `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | The MKE login, the port of the endpoint, the lifetime of the certificates and the flags of `ucp install`. |
 | `EXTRA_ALLOW` | empty | More allow-file lines with the role `test`. For tests only. |
 
@@ -121,8 +109,6 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 ## Tests
 
 The tests are in the repository `bootc-mirantis`, directory `automation/test/no-ssh/`. They test the scripts of the image. The directory has local tests (Docker only) and AWS tests. See `automation/test/no-ssh/README.md` in that repository. The results of the runs are in `TEST-RESULTS.md`. The tests of the generator and the AWS tests need a checkout of this repository (`BOOTC_MKE3_DIR`).
-
-The scripts in `files/` are copies of the scripts in `bootc/mke3/static/` of `bootc-mirantis`. The copy in `bootc-mirantis` is the master, and the tests run against it. Update `files/` from it, or the generator with `IMAGE_UNITS=0` puts old scripts in the user-data.
 
 ## What the image has and what you supply
 
