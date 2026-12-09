@@ -25,7 +25,7 @@ for c in cb cm1 cw1 cw2 cx; do
 done
 D() { docker exec "mke3-ft-$1" "${@:2}"; }
 D cb sh -c 'mkdir -p /t/stub; docker pull -q busybox >/dev/null 2>&1; true'
-for f in crash.sh systemctl docker curl run.sh; do docker cp "$HERE/stubs/$f" mke3-ft-cb:/t/stub/$f; done
+for f in crash.sh systemctl docker curl run.sh firewall-cmd; do docker cp "$HERE/stubs/$f" mke3-ft-cb:/t/stub/$f; done
 docker cp "$SCRIPT" mke3-ft-cb:/t/ei.sh
 D cb sh -c 'chmod +x /t/stub/*; echo 3.9.9 > /t/mke.version'
 
@@ -38,7 +38,7 @@ reset() {
   done
   D cb sh -c 'docker service rm ucp-worker-agent-x >/dev/null 2>&1; docker swarm leave --force >/dev/null 2>&1; docker rm -f ucp-controller >/dev/null 2>&1; [ -f /t/api.pid ] && kill $(cat /t/api.pid) 2>/dev/null
               for p in $(ls /proc | grep -E "^[0-9]+$"); do [ "$(cat /proc/$p/comm 2>/dev/null)" = socat ] && kill $p 2>/dev/null; done
-              rm -rf /t/state /t/run /t/ledger /t/join /t/log /t/crashed /t/ucp-complete /t/final.rc /t/api.pid /t/install.env
+              rm -rf /t/state /t/run /t/ledger /t/join /t/log /t/crashed /t/ucp-complete /t/final.rc /t/api.pid /t/install.env /t/fw-calls /t/fw-open; touch /t/fw-running
               mkdir -p /t/state /t/run /t/join; touch /t/join/ca.pem /t/join/server-cert.pem /t/join/server-key.pem; true'
 }
 
@@ -76,6 +76,7 @@ poc-$c 172.30.0.$(node_ip "$c") $role 5"
   case "$name" in F12*|F8*|F14*) allow="$allow
 poc-cw2 172.30.0.13 worker 5" ;; esac
   allow=$(printf '%s\n' "$allow" | sort -u | sed '/^$/d')
+  case "$name" in F15*) D cb rm -f /t/fw-running ;; esac
   D cb sh -c "printf '%s\n' '$allow' > /t/join/allow
     printf 'BOOTSTRAP_IP=$BIP\nREMOTE_PORT=2378\nMKE_URL=x\nADMIN_USER=a\nADMIN_PASS=b\nEXPECTED_NODES=4\nMIN_NODES=4\nJOIN_GRACE=15\nJOIN_TIMEOUT=45\n$envs' > /t/install.env"
   joiner "$joins" &
@@ -88,7 +89,7 @@ poc-cw2 172.30.0.13 worker 5" ;; esac
     docker exec mke3-ft-cb timeout 120 bash /t/stub/run.sh
     rerun_note=$(D cb tail -n 3 /t/log | tr '\n' ' ')
   fi
-  local rc inst rot t0 t1 err="" listener leftover prom ucpc nn
+  local rc inst rot t0 t1 err="" listener leftover prom ucpc nn fwo fwa fwc
   rc=$(D cb cat /t/final.rc 2>/dev/null || echo none)
   D cb test -f /t/ucp-complete && inst=yes || inst=no
   t0=$(cat "$TD/t0" 2>/dev/null); t1=$(D cb docker swarm join-token -q worker 2>/dev/null)
@@ -105,7 +106,32 @@ poc-cw2 172.30.0.13 worker 5" ;; esac
   [ "${prom:-0}" -le 1 ] || err="$err promoted-$prom-times"
   if [ -n "$rerun" ]; then case "$rerun_note" in *"earlier run"*) ;; *) err="$err second-run-did-not-stop($rerun_note)" ;; esac; fi
   [ "$ucpc" -le 1 ] || err="$err ucp-containers=$ucpc"
+  # The port of the endpoint in firewalld: open while the endpoint runs, closed at the end.
+  fwo=$(D cb sh -c 'grep -c . /t/fw-open 2>/dev/null; true' | tr -d ' ')
+  fwa=$(D cb sh -c 'grep -c -e "--add-service" /t/fw-calls 2>/dev/null; true' | tr -d ' ')
+  fwc=$(D cb sh -c 'grep -c -e "--remove-service" /t/fw-calls 2>/dev/null; true' | tr -d ' ')
+  if [ "$name" = F15 ]; then
+    [ "${fwa:-0}" = 0 ] && [ "${fwc:-0}" = 0 ] || err="$err firewalld-changed-while-not-running(add=$fwa,remove=$fwc)"
+  else
+    [ "${fwo:-0}" = 0 ] || err="$err endpoint-port-still-open-in-firewalld($fwo)"
+    [ "${fwa:-0}" -ge 1 ] || err="$err endpoint-port-never-opened-in-firewalld"
+    [ "${fwc:-0}" -ge 1 ] || err="$err endpoint-port-never-closed-in-firewalld"
+  fi
   if [ -n "$enodes" ]; then nn=$(D cb docker node ls -q | wc -l | tr -d ' '); [ "$nn" = "$enodes" ] || err="$err swarm-nodes=$nn(expected $enodes)"; fi
+  # After a rotation, the token of before the rotation must be refused. The spare node tries it.
+  # F0 also joins with the new token: this proves that the spare node can join at all.
+  if [ "$rot" = yes ] && [ "$(D cx docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)" = inactive ]; then
+    otr=$(D cx docker swarm join --token "$t0" --advertise-addr "172.30.0.$(node_ip cx)" "$BIP:2377" 2>&1); orc=$?
+    if [ "$orc" = 0 ]; then
+      err="$err old-token-still-valid"
+    else
+      case "$otr" in *"valid join token"*) ;; *) err="$err old-token-refused-for-another-reason($(printf '%s' "$otr" | tail -n 1 | cut -c1-80))" ;; esac
+    fi
+    D cx docker swarm leave --force >/dev/null 2>&1
+    if [ "$name" = F0 ] && ! D cx docker swarm join --token "$t1" --advertise-addr "172.30.0.$(node_ip cx)" "$BIP:2377" >/dev/null 2>&1; then
+      err="$err the-new-token-does-not-work"
+    fi
+  fi
   # The controller must not report success when the MKE install did not finish.
   if [ "$rc" = 0 ] && [ "$inst" = no ] && [ "$einst" != no ]; then err="$err reported-done-without-MKE"; fi
   if [ -z "$err" ]; then pass=$((pass+1)); printf 'PASS  %-4s %s\n' "$name" "$desc"; else fail=$((fail+1)); printf 'FAIL  %-4s %s --%s\n' "$name" "$desc" "$err"; D cb tail -n 12 /t/log | sed 's/^/        | /'; fi
@@ -127,6 +153,7 @@ scenario F11 "a node that the endpoint never served joins (unknown node)"       
 scenario F12 "too few nodes join (a worker never starts)"                        -            "cm1:manager:join cw1:worker:join cw2:worker:skip" ""   67 no  yes rerun
 scenario F13 "more nodes join than expected"                                     -            "cm1:manager:join cw1:worker:join cw2:worker:join cx:worker:join" "" 65 no yes
 scenario F14 "a worker never starts, MIN_NODES=3: the install continues"         -            "cm1:manager:join cw1:worker:join cw2:worker:skip" "MIN_NODES=3\n" 0 yes yes "" 3
+scenario F15 "firewalld does not run: the controller does not touch the rules"     -            "cm1:manager:join cw1:worker:join cw2:worker:join" ""    0  yes yes
 
 printf '\n%d passed, %d failed\n' $pass $fail
 [ $fail -eq 0 ]

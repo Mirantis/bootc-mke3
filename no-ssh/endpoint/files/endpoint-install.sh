@@ -2,12 +2,12 @@
 # mke3-endpoint-install: SSH-free cluster install, run on the bootstrap manager.
 # The unit mke3-endpoint-install.service runs this script when /etc/mke3/install/install.env exists.
 # 1. Run "docker swarm init".
-# 2. Start the join endpoint. It serves the worker join token over mTLS.
+# 2. Open its port in firewalld (a runtime rule). Start the join endpoint. It serves the worker join token over mTLS.
 # 3. Promote the nodes that the endpoint served with the role "manager".
 # 4. Wait until the nodes have joined. Check that no unknown node joined.
 #    If MIN_NODES is lower than EXPECTED_NODES, the script continues without
 #    the missing workers after no new node joined for JOIN_GRACE seconds.
-# 5. Stop the join endpoint, shred its key and rotate the worker token.
+# 5. Stop the join endpoint, close its port, shred its key and rotate the worker token.
 # 6. Install MKE.
 # Docker does not restart on this node. The script never prints the token or the password.
 # Exit codes: 64 "mke install" failed, 65 an unknown node joined or too many nodes joined,
@@ -201,8 +201,29 @@ set_join_window() {
 
 api_open() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$BOOTSTRAP_IP" "$REMOTE_PORT"; }
 
+# firewalld: the port of the join endpoint is open only while the endpoint runs.
+# The runtime rule disappears at a reboot. The controller opens it again when it starts again.
+FW_SERVICE="${FW_SERVICE:-mke_join_endpoint}"
+fw_active() { command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; }
+fw_open() {
+  if fw_active; then
+    firewall-cmd --zone=public --add-service="$FW_SERVICE" >/dev/null ||
+      { log "ERROR: cannot open the port of the join endpoint in firewalld"; exit 1; }
+    log "firewalld: port $REMOTE_PORT of the join endpoint is open"
+  else
+    log "firewalld is not running: the controller does not change its rules"
+  fi
+}
+fw_close() {
+  fw_active || return 0
+  firewall-cmd --zone=public --remove-service="$FW_SERVICE" >/dev/null 2>&1 || true
+  firewall-cmd --permanent --zone=public --remove-service="$FW_SERVICE" >/dev/null 2>&1 || true
+  log "firewalld: port $REMOTE_PORT of the join endpoint is closed"
+}
+
 stop_endpoint() {
   systemctl stop mke3-join-api.service || true
+  fw_close
   for f in "$JOIN_DIR/server-key.pem" "$JOIN_DIR/server-cert.pem" "$JOIN_DIR/ca.pem" "$TOKEN_FILE"; do
     shred -u "$f" 2>/dev/null || rm -f "$f"
   done
@@ -287,6 +308,7 @@ if [ ! -f "$NODES_DONE" ]; then
   install -d -m 0700 "$(dirname "$TOKEN_FILE")"
   ( umask 077; docker swarm join-token -q worker > "$TOKEN_FILE" )
   set_join_window
+  fw_open
   systemctl restart mke3-join-api.service
   wait_for "the join endpoint to listen" 30 api_open
 

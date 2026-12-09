@@ -43,7 +43,7 @@ The allow file has one line for each client: `<common name> <ip[,ip...]> <role> 
 1. Copy `nodes.conf.example` and set the node names, IP addresses and roles. Use exactly one `bootstrap` node. Every node needs its IPv4 address. The endpoint accepts a request from a node only from that address. The address must be the one that the node uses to reach the bootstrap node.
 2. Run `MKE_URL=<mke endpoint> ./gen-userdata.sh nodes.conf out/`.
 3. Start each node with `out/<name>.cloud-config.yaml` as user-data. The image must be a cloud image (AMI or QCOW2). The nodes can start in any order and at any time during the join window.
-4. Open `REMOTE_PORT/tcp` and `2377/tcp` from all nodes to the bootstrap node. Open the other MKE ports between the nodes.
+4. Let the network pass the traffic between the nodes. In AWS, the security group must allow `REMOTE_PORT/tcp`, `2377/tcp` and the other MKE ports between the nodes. firewalld stays on by default (see `FIREWALLD`).
 5. Read the progress in the console output of the bootstrap node. The admin credentials are in `out/admin-creds.txt`.
 
 Settings for `gen-userdata.sh` (environment):
@@ -55,6 +55,8 @@ Settings for `gen-userdata.sh` (environment):
 | `JOIN_WINDOW` | 3600 | Seconds until the endpoint stops by itself, and the time the controller waits for the nodes. |
 | `MIN_NODES` | all nodes | Nodes (with the bootstrap node) that must join. A lower value lets the install continue without the missing workers. The value must be at least the number of managers plus one. All managers must always join. |
 | `JOIN_GRACE` | 300 | Seconds without a new node before the install continues with `MIN_NODES` nodes. |
+| `FIREWALLD` | `on` | `on`: firewalld stays on. The `bootcmd` of each node opens the MKE ports of its role. It uses the firewalld services of the image, in the same zones as the Ansible path. The controller opens `REMOTE_PORT` on the bootstrap node (a runtime rule) when it starts the endpoint. It closes the port when it stops the endpoint. `off`: the `runcmd` stops and disables firewalld. |
+| `DISABLE_SSHD` | 1 | `1`: the `runcmd` masks `sshd.service` and `sshd.socket`, so the node has no SSH, also after a reboot. `0`: sshd stays as the image has it. Use `0` when you need SSH to troubleshoot. |
 | `IMAGE_UNITS` | 0 | `1`: the image has the scripts and the units (`bootc-mirantis`). The user-data then holds only certificates, keys and env files. `0`: the user-data also holds the scripts and the units. |
 | `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | Same as in the other designs. |
 | `EXTRA_ALLOW` | empty | More allow-file lines with the role `test`. For tests only. |
@@ -97,6 +99,7 @@ The directory `tests/` has local tests (Docker only) and AWS tests. See `tests/R
 - The endpoint cannot revoke a single certificate. Use short certificate lifetimes and a short join window.
 - If a manager never joins, the controller waits `JOIN_WINDOW`, closes the endpoint and stops with exit code 67. The same happens when fewer than `MIN_NODES` nodes join. A worker that joins after the install continued must use the standard no-touch join.
 - A client of the endpoint gets the worker token. A rogue worker could receive tasks and their secrets until the controller rotates the token. The count check finds extra nodes only at the end.
+- cloud-init keeps a copy of the user-data on the disk of each node, in `/var/lib/cloud/instance/`. The controller shreds the files in `/etc/mke3`, but it does not remove this copy. The copy of the bootstrap node holds the server key and the admin password. The copy of a worker holds its client key. The keys do not work after the endpoint stops. Remove the copy if your policy requires it.
 - The user-data of the bootstrap node still holds the server key and the admin password in plain text. The server key is useless after the close step. The admin password stays valid.
 - For bare metal, put the same files in the kickstart `%post`. The scripts and units do not need cloud-init.
 - The user-data of every node holds a client key, and the user-data of the bootstrap node holds the server key and the admin password. This is accepted for the POC.

@@ -16,6 +16,13 @@
 #   EXTRA_ALLOW   more allow-file lines with the role "test", for tests only
 #   INSTALL_ENV_EXTRA, JOIN_ENV_EXTRA  more lines for install.env (bootstrap node) and join.env (other nodes).
 #                 Use them to set the tuning variables of the scripts, for example PING_TIMEOUT or JOIN_RETRIES.
+#   FIREWALLD     on (default) | off
+#                 on:  firewalld stays enabled. bootcmd opens the MKE ports of the node role, like the Ansible path.
+#                      The controller opens the port of the join endpoint on the bootstrap node and closes it at the end.
+#                 off: bootcmd does not open ports, and runcmd stops and disables firewalld.
+#   DISABLE_SSHD  1 (default) | 0
+#                 1: runcmd masks sshd.service and sshd.socket. The node then has no SSH, even after a reboot.
+#                 0: sshd stays as the image has it. Use 0 when you need SSH for troubleshooting.
 #   IMAGE_UNITS   1: the image ships the scripts and units (bootc-mirantis, PRODENG-3891).
 #                 The user-data then holds only certificates, keys and env files.
 #                 0 (default): the user-data also holds the scripts and the units.
@@ -34,6 +41,10 @@ EXTRA_ALLOW="${EXTRA_ALLOW:-}"
 INSTALL_ENV_EXTRA="${INSTALL_ENV_EXTRA:-}"
 JOIN_ENV_EXTRA="${JOIN_ENV_EXTRA:-}"
 IMAGE_UNITS="${IMAGE_UNITS:-0}"
+FIREWALLD="${FIREWALLD:-on}"
+DISABLE_SSHD="${DISABLE_SSHD:-1}"
+case "$FIREWALLD" in on|off) ;; *) echo "ERROR: FIREWALLD must be on or off" >&2; exit 1 ;; esac
+case "$DISABLE_SSHD" in 0|1) ;; *) echo "ERROR: DISABLE_SSHD must be 0 or 1" >&2; exit 1 ;; esac
 case "$IMAGE_UNITS" in 0|1) ;; *) echo "ERROR: IMAGE_UNITS must be 0 or 1" >&2; exit 1 ;; esac
 case "$WORKER_CERT" in per-node|shared) ;; *) echo "ERROR: WORKER_CERT must be per-node or shared" >&2; exit 1 ;; esac
 gen_parse_nodes
@@ -124,15 +135,21 @@ for i in "${!names[@]}"; do
         gen_entry /etc/systemd/system/mke3-endpoint-join.service 0644 "$HERE/files/mke3-endpoint-join.service"
       fi
     fi
-    echo "runcmd:"
-    echo "  - systemctl disable --now firewalld"
+    [ "$FIREWALLD" = off ] || { echo "bootcmd:"; gen_firewall_bootcmd "${roles[$i]}"; }
+    run=()
+    [ "$FIREWALLD" = on ] || run+=("systemctl disable --now firewalld")
+    [ "$DISABLE_SSHD" = 0 ] || run+=("systemctl mask --now sshd.service sshd.socket")
     if [ "$IMAGE_UNITS" = 0 ]; then
-      echo "  - systemctl daemon-reload"
+      run+=("systemctl daemon-reload")
       if [ "$i" -eq "$boot" ]; then
-        echo "  - systemctl enable --now --no-block mke3-endpoint-install.service"
+        run+=("systemctl enable --now --no-block mke3-endpoint-install.service")
       else
-        echo "  - systemctl enable --now --no-block mke3-endpoint-join.service"
+        run+=("systemctl enable --now --no-block mke3-endpoint-join.service")
       fi
+    fi
+    if [ "${#run[@]}" -gt 0 ]; then
+      echo "runcmd:"
+      printf '  - %s\n' "${run[@]}"
     fi
   } > "$f"
   echo "wrote $f ($(wc -c < "$f") bytes)"

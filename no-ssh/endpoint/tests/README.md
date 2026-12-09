@@ -15,16 +15,17 @@ Run all tests with `tests/run-tier1.sh`. Run one script alone. Run single scenar
 
 | Script | What it tests | Tests |
 |---|---|---|
-| `generator-input.sh` | `gen-userdata.sh` refuses bad input. Examples: duplicate names or addresses, addresses out of range, names with path or shell characters, bad numbers. | 26 |
+| `generator-input.sh` | `gen-userdata.sh` refuses bad input. Examples: duplicate names or addresses, addresses out of range, names with path or shell characters, bad numbers. It also checks the firewalld and sshd lines of the user-data for each node role. | 38 |
 | `handler-abuse.sh` | `join-handler.sh` in Rocky 9 with `socat`. Examples: oversized and stalled requests, header floods, malformed `addr` values, 100 parallel requests, a full disk, a corrupt ledger. | 18 |
-| `controller-faults.sh` | `endpoint-install.sh` on a real swarm in Docker-in-Docker. The test kills the controller (SIGKILL) at each step and starts it again. Other cases: workers and managers stop, unknown and extra nodes join, too few nodes join, the MKE install stops. | 16 |
+| `impostor-server.sh` | The join client against a false endpoint, with real TLS. Cases: a certificate of another CA, a worker certificate (clientAuth only) used as server certificate, and a certificate of the real CA for another address. The client must not send a request and must not join. A control case proves that the client joins a real endpoint. | 4 |
+| `controller-faults.sh` | `endpoint-install.sh` on a real swarm in Docker-in-Docker. The test kills the controller (SIGKILL) at each step and starts it again. Other cases: workers and managers stop, unknown and extra nodes join, too few nodes join, the MKE install stops. After each rotation, a spare node tries to join with the old token and must be refused. A stub of `firewall-cmd` checks that the endpoint port is open while the endpoint runs and closed at the end. | 17 |
 | `join-client.sh` | `endpoint-join.sh` on a real swarm. Cases: the endpoint answers 403 or 500, the handshake fails, the node is in another swarm, port 2377 is blocked. | 9 |
 
-In `controller-faults.sh`, a stub of `systemctl`, `docker` and `curl` replaces what the controller needs from the image. The swarm, the joins and the promotions are real. The runner follows the rules of the units (`Restart=on-failure`, `RestartPreventExitStatus`, `ConditionPathExists`).
+In `controller-faults.sh`, a stub of `systemctl`, `docker`, `curl` and `firewall-cmd` replaces what the controller needs from the image. The swarm, the joins and the promotions are real. The runner follows the rules of the units (`Restart=on-failure`, `RestartPreventExitStatus`, `ConditionPathExists`).
 
 ## Tier 2: AWS tests
 
-`tests/aws/batch1.sh` runs each scenario in its own cluster (one bootstrap node and two workers). It delivers the current scripts and units in the user-data, so the AMI needs no rebuild.
+`tests/aws/batch1.sh` runs each scenario in its own cluster (one bootstrap node and two workers). The test unit `postcheck.sh` is on each node and prints its state to the console. The script delivers the current scripts and units in the user-data, so the AMI needs no rebuild.
 
 ```sh
 AMI=ami-... tests/aws/batch1.sh B2 N1 W2 S1
@@ -41,6 +42,7 @@ tests/aws/teardown.sh
 | W8 | A worker is already in another swarm | The worker stops with exit code 69 and a clear message. The install continues without it. |
 | N1 | Port 2377 is blocked for one worker | The worker logs why the join fails, and retries. It does not stop with an error that a restart cannot remove. |
 | S1 | The client certificates of two workers are swapped | The endpoint refuses both (403). |
+| P1 | None. The default user-data: firewalld on, sshd masked. A test unit prints the state of each node to the console after the install. Then all nodes reboot. | The MKE ports are open in firewalld. Port 2378 is closed. sshd stays masked after the reboot. The cluster is healthy after the reboot. |
 
 The scenarios use the AWS tag `Purpose=PRODENG-3891-poc`. `teardown.sh` removes every instance with this tag and every security group with this tag.
 
@@ -56,6 +58,19 @@ AMI `ami-0cc9fc4a8ea393e32` (dev build 20261208-106) has the scripts and units o
 | W8 | Pass. The worker logged the error for a node in another swarm. The install continued without it. |
 | N1 | Pass. The install continued with 2 nodes. The blocked worker kept trying, and it logged no state error. |
 | S1 | Pass. The endpoint refused both swapped certificates. The install continued with the bootstrap node only. |
+
+## Results of the hardening scenario (P1)
+
+P1 ran on the same AMI. The AMI does not have the firewalld change of the controller yet, so the user-data delivered the current scripts and units. The user-data had the defaults: firewalld on and sshd masked. A test unit (`postcheck.sh`) printed the state of each node to the console. Then all nodes rebooted.
+
+| Check | Result |
+|---|---|
+| Install with firewalld on | Pass. The controller logged `firewalld: port 2378 of the join endpoint is open`, then `is closed` 11 seconds later. All nodes joined, and MKE was complete. |
+| MKE ports in firewalld | Pass. The bootstrap node had `mke_manager_external` and `mke_manager_internal` in the zone `public`, and `mke_manager_self` in `trusted`. The workers had the worker services. The zone `public` also had `ssh` and `cockpit`. |
+| sshd | Pass. `sshd.service` and `sshd.socket` were `masked` and `inactive` on every node, before and after the reboot. Nothing listened on port 22. |
+| Port 2378 after the install | Pass. The endpoint unit was `inactive`, and nothing listened on 2378. |
+| Reboot of all nodes | Pass. The boot IDs changed. The controller did not run again. The cluster had 1 manager and 2 ready workers. firewalld and the masks were the same after the reboot. |
+| Secrets on the disk | Finding. `/etc/mke3/join/allow` stays on the bootstrap node (names and addresses, no key). The controller shredded the key files, the token and `install.env`. cloud-init keeps copies of the user-data in `/var/lib/cloud/instances/<id>/` and in `/run/cloud-init/`. The copies on the bootstrap node name `join/server-key.pem` and `install/install.env`, so they hold the server key and the admin password. The copies on a worker name its client key. All copies have mode 600. |
 
 The first W2 run did not test the removal of a worker that is down. The AMI booted slower than the fixed delay, and the worker stopped before it joined. That is why `W2_STOP` and `W2_GRACE` exist.
 
@@ -75,9 +90,14 @@ The first W2 run did not test the removal of a worker that is down. The AMI boot
 | D11 | After a failed `swarm join`, the node was in the state `error`, and every later attempt failed | N1 on AWS, J9 | The join client leaves the state and joins again. |
 | D12 | After an interrupted MKE install, MKE answered the ping and the controller reported `done`, but MKE had no worker agent and every worker was down | B2 on AWS, F7b | The controller also checks that the worker agent service exists. |
 | D13 | A worker that is down made the MKE install wait, and the install did not finish | W2 on AWS | The controller removes workers that are not ready before it installs MKE. |
+| D14 | The generator disabled firewalld on every node and left sshd running, so a no-SSH cluster was less hardened than an Ansible cluster | A review comment | `FIREWALLD=on` and `DISABLE_SSHD=1` are the defaults. The controller opens and closes the endpoint port. |
 
 ## Not covered yet
 
+- The port of the endpoint from a second host in the VPC after the install. P1 checks only the local listener.
+- A worker that joins on day 2 with the no-touch join.
+- Extra node with a valid certificate on AWS (F13 and F11 run in Tier 1 only).
+- A cloud-init that runs the user-data again after a reboot with a new instance ID.
 - Clusters with three managers on AWS: the death of a manager candidate before and after its promotion.
 - A block of port 2378 for several minutes, and a node with a wrong clock.
 - 32 half-open connections against the endpoint (`max-children`).

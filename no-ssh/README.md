@@ -11,7 +11,7 @@ In the push and pull designs, the bootstrap node closes the Docker API after the
 > [!WARNING]
 > This POC is not secure. The user-data contains private keys and the MKE admin password. In the push and pull designs, a Docker API is a root-equivalent remote channel until the close step. Use the POC only in a test network.
 
-The POC does not use firewalld. The user-data disables firewalld on every node.
+The push and pull designs do not use firewalld. Their user-data disables firewalld on every node. The endpoint design keeps firewalld on by default (see `endpoint/README.md`). The test runs in the sections below ran with firewalld off.
 
 ## Layout
 

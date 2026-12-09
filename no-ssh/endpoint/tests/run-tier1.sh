@@ -4,8 +4,9 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 rc=0
-for t in generator-input.sh handler-abuse.sh controller-faults.sh join-client.sh; do
+for t in generator-input.sh handler-abuse.sh impostor-server.sh controller-faults.sh join-client.sh; do
   echo "=========== $t"
-  "$HERE/$t" 2>&1 | grep -v ' Killed ' || rc=1
+  "$HERE/$t" 2>&1 | grep -v ' Killed '
+  [ "${PIPESTATUS[0]}" = 0 ] || rc=1
 done
 exit $rc

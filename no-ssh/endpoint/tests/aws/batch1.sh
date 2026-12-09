@@ -6,6 +6,7 @@
 #   W8  a worker is already in another swarm
 #   N1  port 2377 is blocked for one worker (the endpoint port is open)
 #   S1  the client certificates of two workers are swapped
+#   P1  baseline with firewalld on and sshd masked. A test unit prints the state of each node. Then all nodes reboot.
 # Usage: AMI=ami-... batch1.sh [scenario names...]      (default: all)
 # The script delivers the current scripts and units in the user-data (override-userdata.py), so the AMI needs no rebuild.
 # With IMAGE_HAS_SCRIPTS=1 the AMI has the current scripts and units, and the user-data holds only the input files.
@@ -36,7 +37,7 @@ mk_sg() { # name -> group id
 launch() { # S name type ip sg userdata-file
   local id
   id=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$3" --subnet-id $SUBNET --private-ip-address "$4" --security-group-ids "$5" \
-    --user-data "file://$6" --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=100,VolumeType=gp3}' \
+    --user-data "fileb://$6" --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=100,VolumeType=gp3}' \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=poc-$1-$2},{Key=Owner,Value=rkuzmin},{Key=Purpose,Value=$TAG},{Key=Scenario,Value=$1}]" \
     --query 'Instances[0].InstanceId' --output text)
   echo "$2=$id" >> "$OUT/$1/ids"; echo "$id"
@@ -71,7 +72,13 @@ gen() {
 override() { # S [extra bootcmd args]
   local s=$1; shift
   "$HERE/override-userdata.py" "$UNITS_DIR" "$EP/files" "$OUT/$s/boot.cloud-config.yaml" "$OUT/$s/w1.cloud-config.yaml" "$OUT/$s/w2.cloud-config.yaml" "$@" ${IMAGE_HAS_SCRIPTS:+--image} >/dev/null
-  local f; for f in boot w1 w2; do [ "$(wc -c < "$OUT/$s/$f.cloud-config.yaml")" -lt 16000 ] || { echo "user-data of $s/$f is too large"; return 1; }; done
+  # EC2 accepts 16 KB of user-data. cloud-init reads gzip user-data, so compress a file that is too large.
+  local f; for f in boot w1 w2; do
+    if [ "$(wc -c < "$OUT/$s/$f.cloud-config.yaml")" -ge 15000 ]; then
+      gzip -9 -n -c "$OUT/$s/$f.cloud-config.yaml" > "$OUT/$s/$f.gz" && mv "$OUT/$s/$f.gz" "$OUT/$s/$f.cloud-config.yaml"
+    fi
+    [ "$(wc -c < "$OUT/$s/$f.cloud-config.yaml")" -lt 16000 ] || { echo "user-data of $s/$f is too large"; return 1; }
+  done
 }
 
 # final_check <S> <label>: MKE state through the API
@@ -87,7 +94,13 @@ final_check() {
   } | tee -a "$OUT/$1/result.txt"
   creds=$?; return $creds
 }
-report() { echo; echo "######## $1 ########"; cat "$OUT/$1/boot.log" 2>/dev/null | grep -v 'missing:' | tail -n "${2:-25}"; for w in w1 w2; do echo "-- $w"; tail -n 6 "$OUT/$1/$w.log" 2>/dev/null; done; cat "$OUT/$1/result.txt" 2>/dev/null; }
+report() {
+  echo; echo "######## $1 ########"
+  grep -v 'missing:\|mke3-postcheck' "$OUT/$1/boot.log" 2>/dev/null | tail -n "${2:-25}"
+  local w; for w in w1 w2; do echo "-- $w"; grep -v 'mke3-postcheck' "$OUT/$1/$w.log" 2>/dev/null | tail -n 6; done
+  for w in boot w1 w2; do grep -h 'mke3-postcheck' "$OUT/$1/$w.log" 2>/dev/null | sed "s/^/[$w] /"; done
+  cat "$OUT/$1/result.txt" 2>/dev/null
+}
 
 reboot_instance() { aws ec2 reboot-instances --instance-ids "$(iid "$1" "$2")"; log "$1: rebooted $2"; }
 
@@ -167,15 +180,30 @@ PY
   sleep 30; console $s w1 >/dev/null; final_check $s "final"
 }
 
+scenario_P1() {
+  # The default user-data: firewalld on, sshd masked. The test unit prints the state of each node after the install and after a reboot of all nodes.
+  local s=7 sg n name type h; sg=$(mk_sg P1); gen $s MIN_NODES=3 JOIN_GRACE=300 JOIN_WINDOW=2400 || return 1; override $s || return 1
+  T0=$(date +%s); for n in boot:m6a.2xlarge:10 w1:c6a.xlarge:11 w2:c6a.xlarge:12; do IFS=: read -r name type h <<< "$n"; launch $s "$name" "$type" 172.31.$s.$h "$sg" "$OUT/$s/$name.cloud-config.yaml" >/dev/null; done
+  log "P1: launched"
+  wait_for_log $s boot 'endpoint-install: (done|ERROR)' 1500
+  for n in boot w1 w2; do wait_for_log $s $n 'mke3-postcheck: end' 400 || log "P1: no postcheck output of $n"; done
+  final_check $s "after the install"
+  for n in boot w1 w2; do reboot_instance $s $n; done
+  sleep 480; for n in boot w1 w2; do console $s $n >/dev/null; done
+  final_check $s "after a reboot of all nodes"
+}
+
 main() {
-  local want="${*:-B1 B2 W2 W8 N1 S1}" sc
+  local want="${*:-B1 B2 W2 W8 N1 S1 P1}" sc
+  local old; old=$(aws ec2 describe-instances --filters "Name=tag:Purpose,Values=$TAG" Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId' --output text)
+  [ -z "$old" ] || { echo "ERROR: instances of an earlier run exist ($old). Run teardown.sh first."; exit 1; }
   for sc in $want; do
     mkdir -p "$OUT"
     ( "scenario_$sc" ) > "$OUT/run-$sc.log" 2>&1 &
   done
   wait
   for sc in $want; do
-    case $sc in B1) s=1;; B2) s=2;; W2) s=3;; W8) s=4;; N1) s=5;; S1) s=6;; esac
+    case $sc in B1) s=1;; B2) s=2;; W2) s=3;; W8) s=4;; N1) s=5;; S1) s=6;; P1) s=7;; esac
     report $s
   done
 }

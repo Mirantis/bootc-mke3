@@ -140,6 +140,22 @@ gen_docker_files() {
 JSON
 }
 
+# gen_firewall_bootcmd <role>: print the bootcmd items that open the MKE ports in firewalld.
+# They are the firewalld services of the image, in the same zones as the Ansible path
+# (ansible/tasks/mke-open-ports-tasks.yml). The bootstrap node and the managers use the manager services.
+# bootcmd runs before Docker starts. A restart of firewalld then does not remove the rules of Docker.
+# The join endpoint port is not in this list. The controller opens it at the start and closes it at the end.
+gen_firewall_bootcmd() {
+  local kind=manager
+  [ "$1" = worker ] && kind=worker
+  echo "  - firewall-offline-cmd --zone=trusted --add-interface=lo"
+  [ "$kind" = manager ] && echo "  - firewall-offline-cmd --zone=public --add-service=mke_manager_external"
+  echo "  - firewall-offline-cmd --zone=public --add-service=mke_${kind}_internal"
+  echo "  - firewall-offline-cmd --zone=trusted --add-service=mke_${kind}_self"
+  echo "  - systemctl enable firewalld"
+  echo "  - systemctl restart firewalld"
+}
+
 # gen_entry <path> <mode> <source file> [gz]: print one write_files item.
 gen_entry() {
   local data enc=b64
