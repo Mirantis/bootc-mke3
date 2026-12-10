@@ -68,6 +68,32 @@ Follow these steps:
 
 If the install stops, read the exit code in "Exit codes and behavior on failure". To add a node later, see "Add a node after the install (day 2)".
 
+## Single-node cluster
+
+A cluster can have only the bootstrap node. The steps are the same as in the quick start, with these differences:
+
+1. Write one line in `nodes.conf`. The bootstrap node is the only node, and it is also the only manager:
+
+   ```
+   mke-single  172.31.0.10  bootstrap
+   ```
+
+2. Open only `443/tcp` from your machine to the node. The node has no peers, so it needs no cluster ports.
+3. Generate the user-data as in the quick start. The generator sets `EXPECTED_NODES=1` and `MIN_NODES=1`. It writes an empty allow file.
+4. Start the node with its file. The controller does not wait for other nodes, so `JOIN_WINDOW` and `JOIN_GRACE` do not matter. The node is ready when the console shows `endpoint-install: done`.
+
+The controller still starts the join endpoint and stops it again at once. Nothing joins. To add a node later, use the day-2 join (see "Add a node after the install (day 2)").
+
+One manager has no fault tolerance. If the node is lost, the cluster is lost.
+
+What the tests cover:
+
+- The generator accepts a one-node list, and no `write_files` item has a null content (test G58 in `bootc-mirantis`).
+- The controller completes the install on a swarm with only the bootstrap node (test F24). MKE is a stub in that test.
+- In an AWS run, a cluster planned with three nodes ran with only the bootstrap node, because the workers were refused. MKE answered on `/_ping`, and it showed one ready manager.
+
+What the tests do not cover: an AWS cluster that is planned as one node, and the settings of MKE for workloads on a manager. Check the second point before you use the node for applications.
+
 ## Layout
 
 | Path | Content |
