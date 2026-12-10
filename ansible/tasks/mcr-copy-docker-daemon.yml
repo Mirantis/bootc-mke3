@@ -4,7 +4,7 @@
 - name: Copy over local Docker daemon config file to hosts
   become: true
   ansible.builtin.copy:
-    content: "{{ docker_daemon | to_json }}"
+    content: "{{ (docker_daemon | from_json if docker_daemon is string else docker_daemon) | to_nice_json }}"
     dest: "{{ docker_daemon_config_dst }}"
     backup: true
   when: docker_daemon is defined and docker_daemon != ""
