@@ -25,7 +25,7 @@ locals {
 
 module "mke3" {
   source  = "terraform-mirantis-modules/provision-aws/mirantis//examples/mke3"
-  version = "0.1.7"
+  version = "0.3.0"
 
   name = var.name
   aws  = var.aws
