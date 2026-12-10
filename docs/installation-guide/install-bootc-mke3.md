@@ -2,6 +2,9 @@
 
 Deploy MKE cluster on top of provisioned infrastructure using the Ansible installer.
 
+> [!NOTE]
+> The Ansible installer needs SSH access to the machines. To install without SSH, see [Install bootc-mke3 without SSH](../../no-ssh/README.md). It is a proof of concept for test networks.
+
 ## Requirements
 
 1. Ansible installed on the machine from which installation will be executed.

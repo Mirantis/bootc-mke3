@@ -65,7 +65,7 @@ for recipes). cloud-init is only available on the cloud-platform builds
 (AMI/QCOW2) — AMI builds are primarily used for internal testing, while
 QCOW2 is publicly announced/downloadable. Where this documentation offers
 both mechanisms, prefer kickstart unless you are specifically working with
-a cloud build.
+a cloud build. To give each node the settings for a cluster install without SSH (certificates and MKE settings), see [Install bootc-mke3 without SSH](../../no-ssh/README.md). It uses cloud-init user-data.
 
 Some configuration is best made **before the machine first boots**. Extra
 kernel modules are the load-bearing case: a module declared in a kickstart
