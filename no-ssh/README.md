@@ -90,9 +90,10 @@ What the tests cover:
 
 - The generator accepts a one-node list, and no `write_files` item has a null content (test G58 in `bootc-mirantis`).
 - The controller completes the install on a swarm with only the bootstrap node (test F24). MKE is a stub in that test.
-- In an AWS run, a cluster planned with three nodes ran with only the bootstrap node, because the workers were refused. MKE answered on `/_ping`, and it showed one ready manager.
+- An AWS run (scenario O1) started one node with the user-data of a one-node list. The console showed `endpoint-install: done` about 110 seconds after the start of the MKE install. `/_ping` answered `OK`, and MKE showed one manager that was ready and reachable. After a reboot of the node, `/_ping` answered `OK` again. The controller did not run again, and firewalld and the sshd mask were the same.
+- In the same run, the MKE settings had `enable_admin_ucp_scheduling = true`. The node was active, so MKE can schedule workloads on it.
 
-What the tests do not cover: an AWS cluster that is planned as one node, and the settings of MKE for workloads on a manager. Check the second point before you use the node for applications.
+What the tests do not cover: a workload that runs on the node. The run read the setting and did not start a workload.
 
 ## Layout
 
