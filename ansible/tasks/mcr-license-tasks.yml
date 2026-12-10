@@ -15,7 +15,7 @@
 
 - name: Register decoded Docker daemon json content
   set_fact:
-    decoded_docker_daemon_json: "{{ docker_daemon_json['content'] | b64decode }}"
+    decoded_docker_daemon_json: "{{ docker_daemon_json['content'] | b64decode | from_json }}"
   when: docker_daemon_json is defined and docker_daemon_json['content'] is defined
 
 - name: Set the data-root value from the docker daemon json
