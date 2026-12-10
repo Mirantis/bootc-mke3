@@ -55,7 +55,14 @@ file — see
 
 #### Find the embedded image name
 
-The name must be exactly the name of the image in the container storage of the installer. To read it:
+The Generic ISO carries the `bare` image of the release that published the ISO. The [Releases page](https://github.com/Mirantis/bootc-mke3/releases) lists this image. To find the name:
+
+1. Open the release for the MCR and MKE versions of your ISO. The ISO file name has the form `bootc-mke3-r<rocky-version>-mcr<mcr-version>-mke<mke-version>-bare-generic.iso`.
+2. In the section "OCI Images", find the line `(bare)`. Copy the reference without `@sha256:...`. It has the form `registry.mirantis.com/bootc-mke3/r<rocky-version>-mcr<mcr-version>-mke<mke-version>-bare:<build-tag>`. This is `<embedded-oci-name>`.
+
+The ISO link on a release page has no build tag in its file name. A newer release with the same versions can replace that file. Download the ISO from the newest release for your versions, and use the name from the same release.
+
+To check the name on the ISO, run `podman images` in the installer:
 
 1. Boot the Generic ISO without `inst.ks`. Anaconda starts in interactive mode.
 2. Press `Ctrl+Alt+F2` to open a shell.
