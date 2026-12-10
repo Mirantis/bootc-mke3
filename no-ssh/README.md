@@ -64,7 +64,7 @@ Follow these steps:
    curl -sk -H "Authorization: Bearer $TOKEN" https://<MKE_URL>/nodes | jq -r '.[] | [.Status.Addr,.Spec.Role,.Status.State] | @tsv'
    ```
 
-7. Remove `out/` or keep it in a safe place. It holds the admin password and keys. The cloud-init copies of the user-data on the nodes also hold secrets (see "Limits of this design").
+7. Remove `out/` or keep it in a safe place. It holds the admin password and keys. The cloud-init copies of the user-data on the nodes also hold secrets. The limits are in the runbook `docs/runbooks/no-ssh-install-endpoint.md` of `bootc-mirantis`.
 
 If the install stops, read the exit code in "Exit codes and behavior on failure". To add a node later, see "Add a node after the install (day 2)".
 
@@ -191,10 +191,6 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 - When the output directory has a CA, the generator reuses it. It stops when the CA expires inside the join window. Remove the `ca` directory or use another output directory.
 - The generator writes `admin-creds.txt` so that a shell can source it. Characters of the shell in the password stay as they are.
 
-## Tests
-
-The tests are in the repository `bootc-mirantis`, directory `automation/test/no-ssh/`. They test the scripts of the image. The directory has local tests (Docker only) and AWS tests. See `automation/test/no-ssh/README.md` in that repository. The tests of the generator and the AWS tests need a checkout of this repository (`BOOTC_MKE3_DIR`).
-
 ## What the image has and what you supply
 
 | The image has | You supply in the user-data |
@@ -204,7 +200,7 @@ The tests are in the repository `bootc-mirantis`, directory `automation/test/no-
 | The MKE images, loaded by `mke-images.service`. The install does not need a binary from a bucket. | `install.env` with the MKE URL and the admin password. |
 | | The firewalld rules and the sshd mask (`bootcmd` and `runcmd`). |
 
-`gen-userdata.sh` writes all the files in the right column. The admin password and the keys are in the user-data. This is accepted. See "Limits of this design".
+`gen-userdata.sh` writes all the files in the right column. The admin password and the keys are in the user-data. This is accepted. The limits are in the runbook `docs/runbooks/no-ssh-install-endpoint.md` of `bootc-mirantis`.
 
 ## The endpoint does not stay open
 
@@ -242,19 +238,3 @@ The endpoint is closed after the install, so a new node uses the no-touch join o
 3. Let the new node reach port 2377 of the manager, and open the MKE worker ports between the nodes. For firewalld, use the `bootcmd` lines of `gen-userdata.sh`.
 
 For bare metal, see `docs/runbooks/swarm-worker-onboot-join.md` in `bootc-mirantis`. A token that the old user-data holds stays valid until someone rotates it. The rotation after a scale-out is not tested.
-
-## Limits of this design
-
-- The endpoint is open from the start of the controller until the last node joins. During this time, a client certificate can get the worker token. A node that joins late keeps the window open.
-- With `WORKER_CERT=shared`, the client key in any worker file gives the same access from any of the worker addresses. The endpoint cannot tell the workers apart. A rogue host must still have the source address of a worker that has not joined.
-- The endpoint cannot revoke a single certificate. Use short certificate lifetimes and a short join window.
-- If a manager never joins, the controller waits `JOIN_WINDOW`, closes the endpoint and stops with exit code 67. The same happens when fewer than `MIN_NODES` nodes join. A worker that joins after the install continued must use the standard no-touch join.
-- A client of the endpoint gets the worker token. A rogue worker could receive tasks and their secrets until the controller rotates the token. The count check finds extra nodes only at the end.
-- cloud-init keeps a copy of the user-data on the disk of each node, in `/var/lib/cloud/instance/`. The controller shreds the files in `/etc/mke3`, but it does not remove this copy. The copy of the bootstrap node holds the server key and the admin password. The copy of a worker holds its client key. The keys do not work after the endpoint stops. Remove the copy if your policy requires it.
-- The user-data of the bootstrap node still holds the server key and the admin password in plain text. The server key is useless after the close step. The admin password stays valid.
-- For bare metal, put the same files in the kickstart `%post`. The scripts and units do not need cloud-init.
-- The user-data of every node holds a client key, and the user-data of the bootstrap node holds the server key and the admin password. This is accepted for the POC.
-- The generated files must have the node IP addresses before the nodes start. The Terraform AWS module does not set the IP addresses. Create the nodes in two steps, or use static addresses.
-- The services do not run the post-install steps (controllers, hardening, calico patch). The services end after `ucp install`.
-- If `ucp install` fails, the service stops with exit code 64 and does not restart. Remove the leftover `com.docker.ucp.config` Docker config object before you try again.
-- A cluster with two managers loses its quorum if one of them fails. Use three managers or more.
