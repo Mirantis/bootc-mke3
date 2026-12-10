@@ -61,9 +61,15 @@ kubectl debug node/<node-name> -it -n cluster-support \
   -- bash
 ```
 
-- `-n cluster-support` is required, not cosmetic: the pod runs as that
-  namespace's `default` ServiceAccount, which is the identity the privilege
-  grant covers. Without it the pod lands in `default`, which is not granted.
+- `-n cluster-support` is required wherever the `cluster-support`-namespace
+  privilege grant is what authorises the pod: it runs as that namespace's
+  `default` ServiceAccount, which is the identity the grant covers. Note a
+  default `bootc-mke3` install does **not** create that namespace — it comes
+  with `cluster-support-controller` — and with an admin client bundle the
+  debug pod also runs in `default` (verified 2026-12-10: the generated pod
+  ran privileged, entered the host namespaces and exited 0). Use
+  `-n cluster-support` where the namespace exists; otherwise the pod is
+  authorised by your own credentials, not by the grant.
 - kubectl prints a warning that the generated pod name is not a DNS label
   (`must be no more than 63 characters must not contain dots`) whenever the node
   name is an FQDN, as it is on AWS. It is noise from kubectl's own naming, not a
