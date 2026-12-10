@@ -7,6 +7,12 @@ Deploy MKE cluster on top of provisioned infrastructure using the Ansible instal
 1. Ansible installed on the machine from which installation will be executed.
 Ansible's control node cannot run natively on Windows — if your workstation is Windows, run `ansible-playbook` from WSL (Windows Subsystem for Linux) instead.
 2. The ansible installer requires an ansible inventory for a cluster of machines that meet the minimum requirements for the Mirantis Containers components.
+   If your `ssh-agent` holds several keys, run the playbook with
+   `SSH_AUTH_SOCK= ANSIBLE_SSH_EXTRA_ARGS='-o IdentitiesOnly=yes'`. The agent
+   offers its keys before the inventory's `ansible_ssh_private_key_file`, and
+   a fresh host's `MaxAuthTries` is exhausted first, so every host fails as
+   `UNREACHABLE … Received disconnect … Too many authentication failures`
+   even though the key in the inventory is correct.
 3. `kubectl` installed on the Ansible controller. The post-install play
    (`mke-post-install-playbook.yml`, chained at the end of
    `mke-install-playbook.yml`) runs entirely via `hosts: localhost` against
