@@ -160,7 +160,7 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 - After an interrupted MKE install, the controller checks two things: MKE answers on `/_ping`, and the worker agent service of MKE exists. If one is missing, the controller stops with exit code 68.
 - The join client keeps the token in a file on tmpfs (`/run/mke3/join-token`) until the node joined. A restart of the script does not ask the endpoint again. After a failed `docker swarm join`, the client leaves the half-joined state and tries again. It logs the error text of `curl` and `docker`. These texts do not contain the token.
 - The generator refuses duplicate names and addresses, addresses that are not valid, names with path or shell characters, and numbers out of range. It compares names without case. It refuses the names `ca` and `workers`, because the files of the CA and of the shared worker certificate use them. It warns when the cluster has an even number of managers.
-- The generator refuses `REMOTE_PORT` 2377 and 7946, because Swarm listens on them. It refuses numbers and address octets with a leading zero.
+- The generator refuses `REMOTE_PORT` below 1024, because the endpoint runs without privileges. It refuses 2377 and 7946, because Swarm listens on them. It refuses numbers and address octets with a leading zero.
 - When the output directory has a CA, the generator reuses it. It stops when the CA expires inside the join window. Remove the `ca` directory or use another output directory.
 - The generator writes `admin-creds.txt` so that a shell can source it. Characters of the shell in the password stay as they are.
 

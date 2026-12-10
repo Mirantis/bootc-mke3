@@ -16,7 +16,8 @@ gen_init() {
   REMOTE_PORT="${REMOTE_PORT:-2378}"
   CERT_DAYS="${CERT_DAYS:-30}"
   MKE_FLAGS="${MKE_FLAGS:---default-node-orchestrator=kubernetes --nodeport-range=32768-35535 --force-minimums}"
-  gen_check_number REMOTE_PORT "$REMOTE_PORT" 1 65535 || return 1
+  # The endpoint runs without privileges (no capability CAP_NET_BIND_SERVICE). It cannot bind to a port below 1024.
+  gen_check_number REMOTE_PORT "$REMOTE_PORT" 1024 65535 || return 1
   # Swarm listens on these ports of the bootstrap node before the endpoint starts. The endpoint could not bind to them.
   case "$REMOTE_PORT" in
     2377|7946) echo "ERROR: REMOTE_PORT $REMOTE_PORT is a port of Swarm (2377/tcp, 7946/tcp and udp). Use another port." >&2; return 1 ;;
@@ -32,7 +33,7 @@ gen_init() {
 gen_check_number() {
   # A number with a leading zero is an octal number for the arithmetic of Bash. Refuse it.
   if [[ "$2" =~ ^(0|[1-9][0-9]*)$ ]] && [ "$2" -ge "$3" ] && [ "$2" -le "$4" ]; then return 0; fi
-  echo "ERROR: $1 must be a number from $3 to $4, without a leading zero (got '$2')" >&2; return 1
+  echo "ERROR: $1 must be a number from $3 to $4. Write it without a leading zero (got '$2')." >&2; return 1
 }
 
 # gen_parse_nodes: read "<name> <ip> <bootstrap|manager|worker>" lines from NODES_CONF.
@@ -162,7 +163,8 @@ gen_entry() {
   local data enc=b64
   if [ "${4:-}" = gz ]; then enc=gz+b64; data="$(gzip -9n < "$3" | base64 | tr -d '\n')"
   else data="$(base64 < "$3" | tr -d '\n')"; fi
-  printf '  - path: %s\n    permissions: "%s"\n    owner: root:root\n    encoding: %s\n    content: %s\n' \
+  # The content is in quotes. An empty file (for example, the allow file of a cluster with one node) gives an empty string and not null.
+  printf '  - path: %s\n    permissions: "%s"\n    owner: root:root\n    encoding: %s\n    content: "%s"\n' \
     "$1" "$2" "$enc" "$data"
 }
 
