@@ -96,8 +96,9 @@ The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tc
 5. The controller promotes the nodes that the endpoint served with the role `manager`. It promotes them one after the other and waits until each is Reachable.
 6. The controller reads the swarm with two Docker calls for each poll, so the cost does not grow with the square of the node count. It waits until the swarm has `EXPECTED_NODES` healthy nodes. Every minute it logs the nodes that are missing (see below). If `MIN_NODES` is lower, it continues without the missing workers when no new node joined for `JOIN_GRACE` seconds, or when the join time is over.
 7. The controller stops the endpoint, closes its port, shreds the server key and rotates the worker token. A stolen token or certificate cannot add a node after this. A node that already joined with it stays in the swarm.
-8. The controller checks that each swarm node got its token from the endpoint. After a restart of the controller, it also waits until the nodes are healthy, and removes the workers that are still down. The old token is dead at this point, so no node can join between the check and the install. A node that the endpoint never served stops the install with exit code 65. The controller runs this check on every start until the MKE install starts.
-9. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
+8. The controller checks that each swarm node got its token from the endpoint. The old token is dead at this point, so no node can join between the check and the install. A node that the endpoint never served stops the install with exit code 65. The controller runs this check on every start until the MKE install starts.
+9. The controller removes the workers that are down, because MKE waits for them. Then it checks that `MIN_NODES` nodes and all managers are healthy. After a restart of the controller, it first waits until the nodes are healthy. If a removal fails, the controller stops with exit code 1, and the unit starts it again.
+10. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
 
 ## The endpoint
 
@@ -122,7 +123,7 @@ Set these in the environment of `gen-userdata.sh`:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WORKER_CERT` | `per-node` | `per-node`: each node has its own certificate. `shared`: all workers share one certificate, so their user-data is identical. Managers always have their own. |
+| `WORKER_CERT` | `per-node` | `per-node`: each node has its own certificate. `shared`: all workers share one client certificate and key. Each worker still has its own file, because the file holds the address of the worker (`NODE_IP`). Managers always have their own. |
 | `MAX_FETCH` | 5 | Requests that the endpoint accepts for each certificate. For `shared` the limit is `MAX_FETCH` times the number of workers. |
 | `JOIN_WINDOW` | 3600 | Seconds until the endpoint stops by itself, and the time the controller waits for the nodes. |
 | `MIN_NODES` | all nodes | Nodes (with the bootstrap node) that must join. A lower value lets the install continue without the missing workers. The value must be at least the number of managers plus one. All managers must always join. |
@@ -218,7 +219,7 @@ For bare metal, see `docs/runbooks/swarm-worker-onboot-join.md` in `bootc-mirant
 ## Limits of this design
 
 - The endpoint is open from the start of the controller until the last node joins. During this time, a client certificate can get the worker token. A node that joins late keeps the window open.
-- With `WORKER_CERT=shared`, any one of the user-data files gives the same access from any of the worker addresses. The endpoint cannot tell the workers apart. A rogue host must still have the source address of a worker that has not joined.
+- With `WORKER_CERT=shared`, the client key in any worker file gives the same access from any of the worker addresses. The endpoint cannot tell the workers apart. A rogue host must still have the source address of a worker that has not joined.
 - The endpoint cannot revoke a single certificate. Use short certificate lifetimes and a short join window.
 - If a manager never joins, the controller waits `JOIN_WINDOW`, closes the endpoint and stops with exit code 67. The same happens when fewer than `MIN_NODES` nodes join. A worker that joins after the install continued must use the standard no-touch join.
 - A client of the endpoint gets the worker token. A rogue worker could receive tasks and their secrets until the controller rotates the token. The count check finds extra nodes only at the end.

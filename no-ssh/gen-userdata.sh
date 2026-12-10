@@ -6,7 +6,7 @@
 # Settings (environment):
 #   WORKER_CERT=per-node (default) | shared
 #     per-node: each node has its own client certificate.
-#     shared:   all workers share one certificate (identical user-data). Managers keep their own.
+#     shared:   all workers share one client certificate and key. The files of the workers differ in the node address. Managers keep their own.
 #   MAX_FETCH     requests that the endpoint accepts for each certificate (default 5)
 #   JOIN_WINDOW   seconds until the endpoint stops by itself (default 3600)
 #   MIN_NODES     nodes (with the bootstrap node) that must join (default: all nodes).
