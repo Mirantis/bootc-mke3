@@ -18,7 +18,7 @@ Installation covers everything from provisioning bare infrastructure to a runnin
 
 ### Install without SSH
 
-A proof of concept installs a cluster without SSH. One bootstrap manager installs MKE, and the other nodes join through a token endpoint. The nodes get their settings from cloud-init user-data, so it works on cloud images (AMI, QCOW2) only. Use it only in a test network. See [Install bootc-mke3 without SSH](no-ssh/README.md).
+A proof of concept installs a cluster without SSH. One bootstrap manager installs MKE, and the other nodes join through a token endpoint. The nodes get their settings from cloud-init user-data, so it works on cloud images (AMI, QCOW2) only. Use it only in a test network. See [Install bootc-mke3 without SSH](docs/installation-guide/install-without-ssh.md).
 
 ### Releases
 

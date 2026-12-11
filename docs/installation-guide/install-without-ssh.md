@@ -1,11 +1,11 @@
-# POC: install a bootc-mke3 cluster without SSH
+# Install bootc-mke3 without SSH
 
-This POC installs a cluster from one bootstrap manager. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
+This page describes a proof of concept. It installs a cluster from one bootstrap manager. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
 
-Earlier versions of this POC had two more designs. In the push design, the bootstrap node called the Docker API of each other node. In the pull design, each other node called the Docker API of the bootstrap node. Both designs left a root-equivalent Docker API open until a close step, and both restarted Docker. They are removed. They are in the history of this repository, in commit `417d108`.
+Earlier versions had two more designs. In the push design, the bootstrap node called the Docker API of each other node. In the pull design, each other node called the Docker API of the bootstrap node. Both designs left a root-equivalent Docker API open until a close step, and both restarted Docker. They are removed. They are in the history of this repository, in commit `417d108`.
 
 > [!WARNING]
-> This POC is not secure. The user-data contains private keys and the MKE admin password. Use the POC only in a test network.
+> This proof of concept is not secure. The user-data contains private keys and the MKE admin password. Use it only in a test network.
 
 firewalld stays on by default (see `FIREWALLD` in "Settings of the generator").
 
@@ -20,7 +20,7 @@ You need these things before you start:
 
 Follow these steps:
 
-1. Write the list of nodes. Copy `nodes.conf.example`, and set the name, the address and the role of each node. Use exactly one `bootstrap` node. The bootstrap node is also a manager. Use an odd number of managers in total (1, 3 or 5):
+1. Write the list of nodes. Copy `no-ssh/nodes.conf.example` to `no-ssh/nodes.conf`, and set the name, the address and the role of each node. Use exactly one `bootstrap` node. The bootstrap node is also a manager. Use an odd number of managers in total (1, 3 or 5):
 
    ```
    # <name> <ip> <role>
@@ -33,9 +33,10 @@ Follow these steps:
 
 2. Let the network pass the traffic between the nodes. In AWS, the security group must allow all traffic between its members. At the least, it must allow `2377/tcp`, `2378/tcp` and the MKE ports. Also let your machine reach `443/tcp` of the bootstrap node.
 
-3. Generate the user-data. `MKE_URL` is the address that you use to open MKE. The install adds it to the certificate of MKE (`--san`). It is the address of the bootstrap node, or of a load balancer in front of the managers:
+3. Go to the directory `no-ssh` of this repository, and generate the user-data. `MKE_URL` is the address that you use to open MKE. The install adds it to the certificate of MKE (`--san`). It is the address of the bootstrap node, or of a load balancer in front of the managers:
 
    ```sh
+   cd no-ssh
    MKE_URL=172.31.0.10 ./gen-userdata.sh nodes.conf out/
    ```
 
@@ -95,22 +96,24 @@ What the tests cover:
 
 What the tests do not cover: a workload that runs on the node. The run read the setting and did not start a workload.
 
-## Layout
+## Files of the generator
+
+The generator is in the directory `no-ssh/` of this repository.
 
 | Path | Content |
 |---|---|
-| `gen-userdata.sh` | The generator. It writes the certificates and one cloud-config file for each node. |
-| `lib-gen.sh` | The functions of the generator: certificates, input checks, firewalld rules. |
-| `nodes.conf.example` | An example of the node list. |
+| `no-ssh/gen-userdata.sh` | The generator. It writes the certificates and one cloud-config file for each node. |
+| `no-ssh/lib-gen.sh` | The functions of the generator: certificates, input checks, firewalld rules. |
+| `no-ssh/nodes.conf.example` | An example of the node list. |
 
 ## Where the code lives
 
 | Repository | Content |
 |---|---|
-| `bootc-mke3` (this directory) | The generator of the provisioning input and the documents. The generator is operator tooling. It does not go into the image. |
+| `bootc-mke3` (the directory `no-ssh/`) | The generator of the provisioning input and the documents. The generator is operator tooling. It does not go into the image. |
 | `bootc-mirantis` | The scripts and the systemd units of the endpoint design. They ship in the image (branch `PRODENG-3894`, runbook `docs/runbooks/no-ssh-install-endpoint.md`). The tests are in `automation/test/no-ssh/`. |
 
-This directory has no scripts and no units. The image has them, and the units are enabled. Each unit has a `ConditionPathExists=` on its input file, so a node without input does nothing. The user-data holds only certificates, keys, env files and the firewalld and sshd commands. An image from before the branch `PRODENG-3894` does not work with this generator.
+The directory `no-ssh/` has no scripts and no units. The image has them, and the units are enabled. Each unit has a `ConditionPathExists=` on its input file, so a node without input does nothing. The user-data holds only certificates, keys, env files and the firewalld and sshd commands. An image from before the branch `PRODENG-3894` does not work with this generator.
 
 The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tcp` of the bootstrap node must accept connections from all nodes. Swarm does not use `REMOTE_PORT` (default 2378). Swarm uses `2377/tcp`, `7946/tcp+udp` and `4789/udp` between the nodes.
 
@@ -237,4 +240,10 @@ The endpoint is closed after the install, so a new node uses the no-touch join o
 
 3. Let the new node reach port 2377 of the manager, and open the MKE worker ports between the nodes. For firewalld, use the `bootcmd` lines of `gen-userdata.sh`.
 
-For bare metal, see `docs/runbooks/swarm-worker-onboot-join.md` in `bootc-mirantis`. A token that the old user-data holds stays valid until someone rotates it. The rotation after a scale-out is not tested.
+For the full procedure, see [Join machines with no-touch join](../operations-guide/join-machines-no-touch.md). For bare metal, see `docs/runbooks/swarm-worker-onboot-join.md` in `bootc-mirantis`. A token that the old user-data holds stays valid until someone rotates it. The rotation after a scale-out is not tested.
+
+## See also
+
+- [Install bootc-mke3](install-bootc-mke3.md): the installer that uses Ansible and SSH.
+- [Provisioning](provisioning.md): the registry, the machines and the customisation at provision time.
+- [No-touch cluster join](../operations-guide/no-touch-join.md): how the first-boot join of the image works.
