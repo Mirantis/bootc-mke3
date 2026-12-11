@@ -1,11 +1,11 @@
-# Install bootc-mke3 without SSH
+# Install bootc-mke3 without SSH (experimental)
 
-This page describes a proof of concept. It installs a cluster from one bootstrap manager. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
+This experimental feature installs a cluster from one bootstrap manager. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
 
 Earlier versions had two more designs. In the push design, the bootstrap node called the Docker API of each other node. In the pull design, each other node called the Docker API of the bootstrap node. Both designs left a root-equivalent Docker API open until a close step, and both restarted Docker. They are removed. They are in the history of this repository, in commit `417d108`.
 
 > [!WARNING]
-> This proof of concept is not secure. The user-data contains private keys and the MKE admin password. Use it only in a test network.
+> This feature is experimental and not secure. The user-data contains private keys and the MKE admin password. Use it only in a test network. Do not use it for production clusters. Its settings and files can change in a later release.
 
 firewalld stays on by default (see `FIREWALLD` in "Settings of the generator").
 

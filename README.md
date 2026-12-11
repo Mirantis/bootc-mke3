@@ -7,7 +7,7 @@ This repository contains a collection of tool, utilities and guides for managing
 ## Table of Contents
 
 - [Installation Guide](#installation-guide)
-  - [Install without SSH](#install-without-ssh)
+  - [Install without SSH (experimental)](#install-without-ssh-experimental)
   - [Releases](#releases)
 - [Operations Guide](#operations-guide)
 - [Troubleshooting Guide](#troubleshooting-guide)
@@ -16,9 +16,9 @@ This repository contains a collection of tool, utilities and guides for managing
 
 Installation covers everything from provisioning bare infrastructure to a running MKE cluster: registry and machine requirements, provisioning with Terraform (vSphere/AWS) or manually, running the Ansible installer, and the controllers deployed by default post-install. See the full guide at [Installation guide documentation pages](docs/installation-guide.md).
 
-### Install without SSH
+### Install without SSH (experimental)
 
-A proof of concept installs a cluster without SSH. One bootstrap manager installs MKE, and the other nodes join through a token endpoint. The nodes get their settings from cloud-init user-data, so it works on cloud images (AMI, QCOW2) only. Use it only in a test network. See [Install bootc-mke3 without SSH](docs/installation-guide/install-without-ssh.md).
+An experimental feature installs a cluster without SSH. One bootstrap manager installs MKE, and the other nodes join through a token endpoint. The nodes get their settings from cloud-init user-data, so it works on cloud images (AMI, QCOW2) only. Use it only in a test network. See [Install bootc-mke3 without SSH](docs/installation-guide/install-without-ssh.md).
 
 ### Releases
 

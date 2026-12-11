@@ -16,7 +16,7 @@ machines once installed, so the Ansible installer cannot join machines later.
 This page describes how the mechanism works. For step-by-step instructions on
 joining machines, see the [no-touch join runbook](join-machines-no-touch.md).
 
-The no-touch join adds machines to a cluster that exists. To create a cluster without SSH, see [Install bootc-mke3 without SSH](../installation-guide/install-without-ssh.md). That install uses a separate join (`mke3-endpoint-join.service`) for the first nodes. Machines that you add later still use the no-touch join.
+The no-touch join adds machines to a cluster that exists. To create a cluster without SSH with the experimental install, see [Install bootc-mke3 without SSH](../installation-guide/install-without-ssh.md). That install uses a separate join (`mke3-endpoint-join.service`) for the first nodes. Machines that you add later still use the no-touch join.
 
 ## Components baked into the image
 
