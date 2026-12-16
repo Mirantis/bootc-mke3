@@ -38,6 +38,10 @@
 #   DOCKER_POOLS         default-address-pools of Docker as base/length:size, separated by commas, for example 10.254.0.0/16:24
 #                        away from the networks of the clients. MCR uses 172.17.0.0/16 and the next /16 networks.
 #                        Both are written to /etc/docker/daemon.json. Default: not set.
+#   -c, --config <file>  read settings from a file. Each line is NAME=value. Empty lines and lines that start with # are ignored.
+#                        The value can be in single or double quotes. The script does not run the file and does not expand the value.
+#                        A variable that is set in the environment keeps its value, so the environment overrides the file.
+#                        The file can set every setting of this script, including MKE_URL, IMAGE_REF, ADMIN_PASS and SWARM_TOKEN.
 #   FIREWALLD            off (default) | on. The default of gen-userdata.sh is on.
 #   DISABLE_SSHD         1 (default) | 0
 # The other settings are the settings of gen-userdata.sh (WORKER_CERT, MIN_NODES, ADMIN_PASS and others).
@@ -50,10 +54,50 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib-gen.sh
 . "$HERE/lib-gen.sh"
 
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+USAGE="usage: MKE_URL=<url> IMAGE_REF=<ref> $0 [-c <settings-file>] <nodes.conf> <output-dir>
+       SWARM_TOKEN=<token> SWARM_MANAGER=<address:2377> IMAGE_REF=<ref> $0 [-c <settings-file>] day2 <nodes.conf> <output-dir>"
+
+# The settings that a settings file may set.
+SETTINGS=" MKE_URL IMAGE_REF ADMIN_USER ADMIN_PASS REMOTE_PORT CERT_DAYS MKE_FLAGS SWARM_TOKEN SWARM_MANAGER
+ KS_OSTREE_SOURCE KS_NETWORK KS_PREFIX KS_GATEWAY KS_DNS KS_DOMAIN KS_FILENAME KS_DISK KS_ROOT_MB KS_SWAP_MB KS_VAR_MB
+ KS_TIMEZONE KS_ROOT_PASSWORD_HASH KS_FINISH KS_BOOTLOADER_APPEND DOCKER_BIP DOCKER_POOLS FIREWALLD DISABLE_SSHD
+ WORKER_CERT MAX_FETCH JOIN_WINDOW MIN_NODES JOIN_GRACE EXTRA_ALLOW INSTALL_ENV_EXTRA JOIN_ENV_EXTRA "
+SETTINGS="${SETTINGS//$'\n'/ }"
+
+# load_settings <file>: read NAME=value lines. A variable that is already set in the environment keeps its value.
+# The file is read as text, and the script does not run it. A value ends at the end of the line.
+load_settings() {
+  local file=$1 line name value n=0 seen=" "
+  [ -f "$file" ] || die "the settings file $file does not exist"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$(( n + 1 ))
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in ""|"#"*) continue ;; esac
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "$file:$n: the line is not NAME=value"
+    name="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+    case "$SETTINGS" in *" $name "*) ;; *) die "$file:$n: $name is not a setting of this script" ;; esac
+    case "$seen" in *" $name "*) die "$file:$n: $name is set twice" ;; esac
+    seen="$seen$name "
+    if [[ "$value" =~ ^\"(.*)\"$ ]] || [[ "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
+    if [ -z "${!name+x}" ]; then printf -v "$name" '%s' "$value"; fi
+  done < "$file"
+}
+
+settings_file=""
+positional=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c|--config) [ $# -ge 2 ] || die "$1 needs a file name"; settings_file="$2"; shift 2 ;;
+    *) positional+=("$1"); shift ;;
+  esac
+done
+set -- ${positional[@]+"${positional[@]}"}
+[ -z "$settings_file" ] || load_settings "$settings_file"
+
 mode=install
 if [ "${1:-}" = day2 ]; then mode=day2; shift; fi
-USAGE="usage: MKE_URL=<url> IMAGE_REF=<ref> $0 <nodes.conf> <output-dir>
-       SWARM_TOKEN=<token> SWARM_MANAGER=<address:2377> IMAGE_REF=<ref> $0 day2 <nodes.conf> <output-dir>"
 
 : "${IMAGE_REF:?set IMAGE_REF (the OCI reference of the bootc-mke3 image)}"
 KS_OSTREE_SOURCE="${KS_OSTREE_SOURCE:-containers-storage}"
@@ -71,8 +115,6 @@ FIREWALLD="${FIREWALLD:-off}"
 DISABLE_SSHD="${DISABLE_SSHD:-1}"
 KS_BOOTLOADER_APPEND="${KS_BOOTLOADER_APPEND:-rw}"
 DOCKER_BIP="${DOCKER_BIP:-}"; DOCKER_POOLS="${DOCKER_POOLS:-}"
-
-die() { echo "ERROR: $*" >&2; exit 1; }
 
 # ipv4 <text>: succeed when the text is an IPv4 address.
 ipv4() {

@@ -114,6 +114,18 @@ The generic ISO has no cloud-init. Use `no-ssh/gen-kickstart.sh` instead of `gen
 4. Start the nodes. By default the kickstart ends with `reboot` (`KS_FINISH`). The node restarts with the installation media still attached. Set `KS_FINISH=poweroff` if you want to remove the media before the first start.
 5. Watch the console of the bootstrap node, as in the quick start.
 
+You can put the settings in a file and not in the environment. Write one `NAME=value` line for each setting, and pass the file with `-c <file>` (for example `./gen-kickstart.sh -c settings.env nodes.conf out/`). Lines that start with `#` are comments. The script reads the file as text. It does not run the file and does not expand the values. A variable that is set in the environment keeps its value, so the environment overrides the file. The file can hold secrets such as `ADMIN_PASS` and `SWARM_TOKEN`. Keep it private and do not commit it. This is an example:
+
+```sh
+MKE_URL=172.31.0.10
+IMAGE_REF=<oci reference>
+KS_NETWORK=static
+KS_PREFIX=24
+KS_GATEWAY=172.31.0.1
+KS_DNS=172.31.0.2
+KS_FILENAME=ks.cfg
+```
+
 The kickstart partitions one disk for UEFI. Set `KS_DISK`, `KS_ROOT_MB`, `KS_SWAP_MB` and `KS_VAR_MB` to change the layout. The script locks the root account unless you set `KS_ROOT_PASSWORD_HASH`. The header of `gen-kickstart.sh` lists all settings. The settings of `gen-userdata.sh` (`FIREWALLD`, `DISABLE_SSHD`, `MIN_NODES` and others) work in the same way.
 
 ### DHCP network
