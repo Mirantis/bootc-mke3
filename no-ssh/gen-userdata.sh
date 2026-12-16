@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # POC (endpoint design): generate the certificates and one cloud-config file for each node.
-# Usage: MKE_URL=<url> gen-userdata.sh <nodes.conf> <output-dir>
+# Usage: MKE_URL=<url> gen-userdata.sh [-c <settings-file>] <nodes.conf> <output-dir>
 # nodes.conf: one line for each node: <name> <ip> <bootstrap|manager|worker>
 #   Each node needs its IPv4 address. The endpoint accepts a request only from that address.
-# Settings (environment):
+# Settings (environment, or a file with the option -c <file> or --config <file>):
+#   -c, --config  read settings from a file. Each line is NAME=value. Empty lines and lines that start with # are ignored.
+#                 The value can be in single or double quotes. The script does not run the file and does not expand the value.
+#                 A variable that is set in the environment keeps its value, so the environment overrides the file.
 #   WORKER_CERT=per-node (default) | shared
 #     per-node: each node has its own client certificate.
 #     shared:   all workers share one client certificate and key. The files of the workers differ in the node address. Managers keep their own.
@@ -32,7 +35,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib-gen.sh
 . "$HERE/lib-gen.sh"
-gen_init "usage: MKE_URL=<url> $0 <nodes.conf> <output-dir>" "${1:-}" "${2:-}"
+gen_args "$GEN_COMMON_SETTINGS USERDATA_WARN_BYTES" "$@"
+set -- ${GEN_ARGS[@]+"${GEN_ARGS[@]}"}
+gen_init "usage: MKE_URL=<url> $0 [-c <settings-file>] <nodes.conf> <output-dir>" "${1:-}" "${2:-}"
 USERDATA_WARN_BYTES="${USERDATA_WARN_BYTES:-16384}"
 gen_prepare
 trap 'rm -rf "$WORK"' EXIT

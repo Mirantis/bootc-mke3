@@ -197,7 +197,7 @@ The allow file has one line for each client: `<common name> <ip[,ip...]> <role> 
 
 ## Settings of the generator
 
-Set these in the environment of `gen-userdata.sh`:
+Set these in the environment of `gen-userdata.sh`. You can also write them as `NAME=value` lines in a file and pass it with `-c <file>`. The rules of the file are the same as for `gen-kickstart.sh` (see "Install from an ISO with a kickstart file").
 
 | Variable | Default | Meaning |
 |---|---|---|

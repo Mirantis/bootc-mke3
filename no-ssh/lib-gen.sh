@@ -4,6 +4,46 @@
 # Source this file. The file sets no shell options.
 # WARNING: the generated files contain private keys and the MKE admin password.
 
+# The settings that gen-userdata.sh and gen-kickstart.sh both accept.
+GEN_COMMON_SETTINGS="MKE_URL ADMIN_USER ADMIN_PASS REMOTE_PORT CERT_DAYS MKE_FLAGS WORKER_CERT MAX_FETCH JOIN_WINDOW MIN_NODES JOIN_GRACE EXTRA_ALLOW INSTALL_ENV_EXTRA JOIN_ENV_EXTRA FIREWALLD DISABLE_SSHD"
+
+# gen_load_settings <file> <allowed names, separated by spaces>
+# Read NAME=value lines. A variable that is already set in the environment keeps its value.
+# The function reads the file as text and does not run it. A value ends at the end of the line.
+gen_load_settings() {
+  local file=$1 allowed=" $2 " line name value n=0 seen=" "
+  [ -f "$file" ] || { echo "ERROR: the settings file $file does not exist" >&2; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$(( n + 1 ))
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in ""|"#"*) continue ;; esac
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || { echo "ERROR: $file:$n: the line is not NAME=value" >&2; return 1; }
+    name="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+    case "$allowed" in *" $name "*) ;; *) echo "ERROR: $file:$n: $name is not a setting of this script" >&2; return 1 ;; esac
+    case "$seen" in *" $name "*) echo "ERROR: $file:$n: $name is set twice" >&2; return 1 ;; esac
+    seen="$seen$name "
+    if [[ "$value" =~ ^\"(.*)\"$ ]] || [[ "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
+    if [ -z "${!name+x}" ]; then printf -v "$name" '%s' "$value"; fi
+  done < "$file"
+}
+
+# gen_args <allowed names, separated by spaces> <arguments of the script>
+# The function takes the option -c <file> (or --config <file>) out of the arguments and loads the settings of the file.
+# It sets the array GEN_ARGS to the other arguments.
+gen_args() {
+  local allowed=$1 file=""
+  shift
+  GEN_ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -c|--config) [ $# -ge 2 ] || { echo "ERROR: $1 needs a file name" >&2; return 1; }; file="$2"; shift 2 ;;
+      *) GEN_ARGS+=("$1"); shift ;;
+    esac
+  done
+  if [ -z "$file" ]; then return 0; fi
+  gen_load_settings "$file" "$allowed"
+}
+
 # gen_init <usage text> <nodes.conf> <output dir>
 # The function sets NODES_CONF, OUT and the defaults for the other settings.
 gen_init() {
