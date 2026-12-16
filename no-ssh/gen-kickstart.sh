@@ -24,6 +24,8 @@
 #                        (use a reservation), because the endpoint and the certificates use it.
 #   KS_PREFIX, KS_GATEWAY, KS_DNS   network prefix length (for example 24), gateway, DNS servers (separated by commas)
 #   KS_DOMAIN            domain name that is added to the host name of each node (default: none)
+#   KS_FILENAME          name of the kickstart file of each node (default %n.ks). %n is the name of the node.
+#                        A name without %n is possible only when the node list has one node, for example KS_FILENAME=ks.cfg.
 #   KS_DISK              disk of the node (default sda). The partitioning is for UEFI.
 #   KS_ROOT_MB           size of / in MiB (default 20480)
 #   KS_SWAP_MB           size of swap in MiB (default 0, no swap)
@@ -54,6 +56,7 @@ USAGE="usage: MKE_URL=<url> IMAGE_REF=<ref> $0 <nodes.conf> <output-dir>
 KS_OSTREE_SOURCE="${KS_OSTREE_SOURCE:-containers-storage}"
 KS_NETWORK="${KS_NETWORK:-static}"
 KS_PREFIX="${KS_PREFIX:-}"; KS_GATEWAY="${KS_GATEWAY:-}"; KS_DNS="${KS_DNS:-}"; KS_DOMAIN="${KS_DOMAIN:-}"
+KS_FILENAME="${KS_FILENAME:-%n.ks}"
 KS_DISK="${KS_DISK:-sda}"
 KS_ROOT_MB="${KS_ROOT_MB:-20480}"
 KS_SWAP_MB="${KS_SWAP_MB:-0}"
@@ -90,6 +93,8 @@ case "$KS_OSTREE_SOURCE" in containers-storage|oci) ;; *) die "KS_OSTREE_SOURCE 
 case "$KS_NETWORK" in static|dhcp) ;; *) die "KS_NETWORK must be static or dhcp" ;; esac
 case "$KS_FINISH" in poweroff|reboot) ;; *) die "KS_FINISH must be poweroff or reboot" ;; esac
 [[ "$IMAGE_REF" =~ ^[A-Za-z0-9._:/@-]+$ ]] || die "IMAGE_REF has characters that an OCI reference does not have"
+[[ "$KS_FILENAME" =~ ^[A-Za-z0-9._%-]+$ ]] && [[ "$KS_FILENAME" != .* ]] || die "KS_FILENAME must be a file name (letters, digits, dot, underscore, hyphen and %n), not a path"
+case "$KS_FILENAME" in *%*) [[ "${KS_FILENAME//%n/}" != *%* ]] || die "KS_FILENAME can have only the placeholder %n" ;; esac
 [[ "$KS_DISK" =~ ^[A-Za-z0-9/_-]+$ ]] || die "KS_DISK is not a valid disk name"
 [[ "$KS_TIMEZONE" =~ ^[A-Za-z0-9_/+-]+$ ]] || die "KS_TIMEZONE is not a valid time zone"
 [[ "$KS_BOOTLOADER_APPEND" =~ ^[A-Za-z0-9=_.,:/\ -]+$ ]] || die "KS_BOOTLOADER_APPEND has characters that a kernel command line does not need"
@@ -278,8 +283,14 @@ else
   payload=post_day2
 fi
 
+if [[ "$KS_FILENAME" != *%n* ]] && [ "${#names[@]}" -gt 1 ]; then
+  die "KS_FILENAME=$KS_FILENAME has no %n, but the node list has ${#names[@]} nodes. Add %n to the name, so that each node gets its own file."
+fi
 for i in "${!names[@]}"; do
-  f="$OUT/${names[$i]}.ks"
+  file="${KS_FILENAME//%n/${names[$i]}}"
+  # The output directory also has the CA directory and the admin credentials file.
+  case "$file" in ca|admin-creds.txt) die "the kickstart file name '$file' of ${names[$i]} is used by the generator for another file. Use another KS_FILENAME." ;; esac
+  f="$OUT/$file"
   emit_kickstart "${names[$i]}" "${ips[$i]}" "${roles[$i]}" "$payload" > "$f"
   echo "wrote $f"
 done

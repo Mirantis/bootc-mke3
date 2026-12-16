@@ -98,7 +98,7 @@ What the tests do not cover: a workload that runs on the node. The run read the 
 
 ## Install from an ISO with a kickstart file
 
-The generic ISO has no cloud-init. Use `no-ssh/gen-kickstart.sh` instead of `gen-userdata.sh`. The script takes the same `nodes.conf`. It writes one complete kickstart file for each node (`<name>.ks`), the CA and `admin-creds.txt`. The `%post` section of each file writes the same input files as the user-data, and sets firewalld and sshd.
+The generic ISO has no cloud-init. Use `no-ssh/gen-kickstart.sh` instead of `gen-userdata.sh`. The script takes the same `nodes.conf`. It writes one complete kickstart file for each node (`<name>.ks` by default, see `KS_FILENAME`), the CA and `admin-creds.txt`. The `%post` section of each file writes the same input files as the user-data, and sets firewalld and sshd.
 
 1. Write `nodes.conf` as in the quick start. For a cluster with one node, write one `bootstrap` line.
 2. Generate the kickstart files. `IMAGE_REF` is the OCI reference of the image on the ISO. `KS_NETWORK=static` needs `KS_PREFIX`, `KS_GATEWAY` and `KS_DNS`:
@@ -110,7 +110,7 @@ The generic ISO has no cloud-init. Use `no-ssh/gen-kickstart.sh` instead of `gen
      ./gen-kickstart.sh nodes.conf out/
    ```
 
-3. Give each node its own kickstart file. Rename the file to `ks.cfg`, and put it in the root of a second ISO. Attach the ISO to the node as a second drive. Add `inst.ks=cdrom:/dev/sr1:/ks.cfg` to the kernel arguments of the installer. If the ISO has the volume label `OEMDRV`, Anaconda reads `ks.cfg` from it without this argument.
+3. Give each node its own kickstart file. Name the file `ks.cfg` (for one node, set `KS_FILENAME=ks.cfg`, or rename the file), and put it in the root of a second ISO. Attach the ISO to the node as a second drive. Add `inst.ks=cdrom:/dev/sr1:/ks.cfg` to the kernel arguments of the installer. If the ISO has the volume label `OEMDRV`, Anaconda reads `ks.cfg` from it without this argument.
 4. Start the nodes. By default the kickstart ends with `poweroff` (`KS_FINISH`). Remove the installation media, and start the nodes again.
 5. Watch the console of the bootstrap node, as in the quick start.
 
