@@ -24,8 +24,8 @@
 #                        (use a reservation), because the endpoint and the certificates use it.
 #   KS_PREFIX, KS_GATEWAY, KS_DNS   network prefix length (for example 24), gateway, DNS servers (separated by commas)
 #   KS_DOMAIN            domain name that is added to the host name of each node (default: none)
-#   KS_FILENAME          name of the kickstart file of each node (default ks.cfg). %n is the name of the node.
-#                        A name without %n is possible only when the node list has one node. For more nodes, set for example KS_FILENAME=%n.ks.
+#   KS_FILENAME          name of the kickstart file of each node (default %n.ks). %n is the name of the node.
+#                        A name without %n is possible only when the node list has one node, for example KS_FILENAME=ks.cfg.
 #   KS_DISK              disk of the node (default sda). The partitioning is for UEFI.
 #   KS_ROOT_MB           size of / in MiB (default 20480)
 #   KS_SWAP_MB           size of swap in MiB (default 0, no swap)
@@ -59,7 +59,7 @@ USAGE="usage: MKE_URL=<url> IMAGE_REF=<ref> $0 <nodes.conf> <output-dir>
 KS_OSTREE_SOURCE="${KS_OSTREE_SOURCE:-containers-storage}"
 KS_NETWORK="${KS_NETWORK:-static}"
 KS_PREFIX="${KS_PREFIX:-}"; KS_GATEWAY="${KS_GATEWAY:-}"; KS_DNS="${KS_DNS:-}"; KS_DOMAIN="${KS_DOMAIN:-}"
-KS_FILENAME="${KS_FILENAME:-ks.cfg}"
+KS_FILENAME="${KS_FILENAME:-%n.ks}"
 KS_DISK="${KS_DISK:-sda}"
 KS_ROOT_MB="${KS_ROOT_MB:-20480}"
 KS_SWAP_MB="${KS_SWAP_MB:-0}"
