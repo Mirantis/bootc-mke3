@@ -24,21 +24,24 @@
 #                        (use a reservation), because the endpoint and the certificates use it.
 #   KS_PREFIX, KS_GATEWAY, KS_DNS   network prefix length (for example 24), gateway, DNS servers (separated by commas)
 #   KS_DOMAIN            domain name that is added to the host name of each node (default: none)
-#   KS_FILENAME          name of the kickstart file of each node (default %n.ks). %n is the name of the node.
-#                        A name without %n is possible only when the node list has one node, for example KS_FILENAME=ks.cfg.
+#   KS_FILENAME          name of the kickstart file of each node (default ks.cfg). %n is the name of the node.
+#                        A name without %n is possible only when the node list has one node. For more nodes, set for example KS_FILENAME=%n.ks.
 #   KS_DISK              disk of the node (default sda). The partitioning is for UEFI.
 #   KS_ROOT_MB           size of / in MiB (default 20480)
 #   KS_SWAP_MB           size of swap in MiB (default 0, no swap)
 #   KS_VAR_MB            smallest size of /var in MiB (default 10240). /var takes the rest of the disk.
 #   KS_TIMEZONE          time zone (default Etc/UTC)
 #   KS_ROOT_PASSWORD_HASH  encrypted root password (for example the output of "openssl passwd -6"). Default: the root account is locked.
-#   KS_FINISH            poweroff (default) | reboot. poweroff lets the operator remove the ISOs before the first start.
+#   KS_FINISH            reboot (default) | poweroff. poweroff lets the operator remove the ISOs before the first start.
 #   KS_BOOTLOADER_APPEND kernel arguments of the installed system (default "rw")
 #   DOCKER_BIP           address of docker0, for example 10.253.0.1/24. Together with DOCKER_POOLS it moves the Docker networks
 #   DOCKER_POOLS         default-address-pools of Docker as base/length:size, separated by commas, for example 10.254.0.0/16:24
 #                        away from the networks of the clients. MCR uses 172.17.0.0/16 and the next /16 networks.
 #                        Both are written to /etc/docker/daemon.json. Default: not set.
-# The other settings are the settings of gen-userdata.sh (FIREWALLD, DISABLE_SSHD, WORKER_CERT, MIN_NODES, ADMIN_PASS and others).
+#   FIREWALLD            off (default) | on. The default of gen-userdata.sh is on.
+#   DISABLE_SSHD         1 (default) | 0
+# The other settings are the settings of gen-userdata.sh (WORKER_CERT, MIN_NODES, ADMIN_PASS and others).
+# EXPECTED_NODES and MIN_NODES come from the node list. For a node list with one node, both are 1.
 # The image (bootc-mirantis, branch PRODENG-3894 or later) has the scripts and the systemd units.
 # WARNING: the kickstart files contain private keys and the MKE admin password. A day-2 file contains the join token.
 set -euo pipefail
@@ -56,14 +59,16 @@ USAGE="usage: MKE_URL=<url> IMAGE_REF=<ref> $0 <nodes.conf> <output-dir>
 KS_OSTREE_SOURCE="${KS_OSTREE_SOURCE:-containers-storage}"
 KS_NETWORK="${KS_NETWORK:-static}"
 KS_PREFIX="${KS_PREFIX:-}"; KS_GATEWAY="${KS_GATEWAY:-}"; KS_DNS="${KS_DNS:-}"; KS_DOMAIN="${KS_DOMAIN:-}"
-KS_FILENAME="${KS_FILENAME:-%n.ks}"
+KS_FILENAME="${KS_FILENAME:-ks.cfg}"
 KS_DISK="${KS_DISK:-sda}"
 KS_ROOT_MB="${KS_ROOT_MB:-20480}"
 KS_SWAP_MB="${KS_SWAP_MB:-0}"
 KS_VAR_MB="${KS_VAR_MB:-10240}"
 KS_TIMEZONE="${KS_TIMEZONE:-Etc/UTC}"
 KS_ROOT_PASSWORD_HASH="${KS_ROOT_PASSWORD_HASH:-}"
-KS_FINISH="${KS_FINISH:-poweroff}"
+KS_FINISH="${KS_FINISH:-reboot}"
+FIREWALLD="${FIREWALLD:-off}"
+DISABLE_SSHD="${DISABLE_SSHD:-1}"
 KS_BOOTLOADER_APPEND="${KS_BOOTLOADER_APPEND:-rw}"
 DOCKER_BIP="${DOCKER_BIP:-}"; DOCKER_POOLS="${DOCKER_POOLS:-}"
 
@@ -271,7 +276,6 @@ else
   : "${SWARM_MANAGER:?set SWARM_MANAGER (<address of a manager>:2377)}"
   [[ "$SWARM_TOKEN" =~ ^SWMTKN-1-[A-Za-z0-9-]+$ ]] || die "SWARM_TOKEN is not a swarm join token (SWMTKN-1-...)"
   [[ "$SWARM_MANAGER" =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]] || die "SWARM_MANAGER must be <address>:<port>, for example 10.0.0.10:2377"
-  FIREWALLD="${FIREWALLD:-on}"; DISABLE_SSHD="${DISABLE_SSHD:-1}"
   case "$FIREWALLD" in on|off) ;; *) die "FIREWALLD must be on or off" ;; esac
   case "$DISABLE_SSHD" in 0|1) ;; *) die "DISABLE_SSHD must be 0 or 1" ;; esac
   umask 077
