@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # POC (endpoint design): generate the certificates and one cloud-config file for each node.
-# Usage: MKE_URL=<url> gen-userdata.sh <nodes.conf> <output-dir>
+# Usage: MKE_URL=<url> gen-userdata.sh [-c <settings-file>] <nodes.conf> <output-dir>
 # nodes.conf: one line for each node: <name> <ip> <bootstrap|manager|worker>
 #   Each node needs its IPv4 address. The endpoint accepts a request only from that address.
-# Settings (environment):
+# Settings (environment, or a file with the option -c <file> or --config <file>):
+#   -c, --config  read settings from a file. Each line is NAME=value. Empty lines and lines that start with # are ignored.
+#                 The value can be in single or double quotes. The script does not run the file and does not expand the value.
+#                 A variable that is set in the environment keeps its value, so the environment overrides the file.
 #   WORKER_CERT=per-node (default) | shared
 #     per-node: each node has its own client certificate.
 #     shared:   all workers share one client certificate and key. The files of the workers differ in the node address. Managers keep their own.
@@ -32,71 +35,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib-gen.sh
 . "$HERE/lib-gen.sh"
-gen_init "usage: MKE_URL=<url> $0 <nodes.conf> <output-dir>" "${1:-}" "${2:-}"
-WORKER_CERT="${WORKER_CERT:-per-node}"
-MAX_FETCH="${MAX_FETCH:-5}"
-JOIN_WINDOW="${JOIN_WINDOW:-3600}"
-EXTRA_ALLOW="${EXTRA_ALLOW:-}"
+gen_args "$GEN_COMMON_SETTINGS USERDATA_WARN_BYTES" "$@"
+set -- ${GEN_ARGS[@]+"${GEN_ARGS[@]}"}
+gen_init "usage: MKE_URL=<url> $0 [-c <settings-file>] <nodes.conf> <output-dir>" "${1:-}" "${2:-}"
 USERDATA_WARN_BYTES="${USERDATA_WARN_BYTES:-16384}"
-INSTALL_ENV_EXTRA="${INSTALL_ENV_EXTRA:-}"
-JOIN_ENV_EXTRA="${JOIN_ENV_EXTRA:-}"
-FIREWALLD="${FIREWALLD:-on}"
-DISABLE_SSHD="${DISABLE_SSHD:-1}"
-case "$FIREWALLD" in on|off) ;; *) echo "ERROR: FIREWALLD must be on or off" >&2; exit 1 ;; esac
-case "$DISABLE_SSHD" in 0|1) ;; *) echo "ERROR: DISABLE_SSHD must be 0 or 1" >&2; exit 1 ;; esac
-case "$WORKER_CERT" in per-node|shared) ;; *) echo "ERROR: WORKER_CERT must be per-node or shared" >&2; exit 1 ;; esac
-gen_parse_nodes
-managers=0
-for i in "${!names[@]}"; do
-  if [ "${roles[$i]}" = manager ]; then managers=$(( managers + 1 )); fi
-done
-MIN_NODES="${MIN_NODES:-${#names[@]}}"
-JOIN_GRACE="${JOIN_GRACE:-300}"
-gen_check_number MIN_NODES "$MIN_NODES" $(( managers + 1 )) "${#names[@]}" ||
-  { echo "ERROR: MIN_NODES is the number of nodes (with the bootstrap node) that must join: from $(( managers + 1 )) (the managers) to ${#names[@]} (all nodes)" >&2; exit 1; }
-gen_check_number JOIN_GRACE "$JOIN_GRACE" 1 86400 || exit 1
-gen_check_number JOIN_WINDOW "$JOIN_WINDOW" 60 86400 || exit 1
-gen_check_number MAX_FETCH "$MAX_FETCH" 1 1000 || exit 1
-[ $(( CERT_DAYS * 86400 )) -gt "$JOIN_WINDOW" ] ||
-  { echo "ERROR: CERT_DAYS ($CERT_DAYS) is shorter than JOIN_WINDOW ($JOIN_WINDOW seconds)" >&2; exit 1; }
-gen_ca || exit 1
-
-# The bootstrap node has the server key. The other nodes have client keys.
-gen_server_cert "$OUT/ca/${names[$boot]}" "${names[$boot]}" "$BOOTSTRAP_IP"
-workers=0; worker_ips=""
-for i in "${!names[@]}"; do
-  [ "$i" -eq "$boot" ] && continue
-  if [ "${roles[$i]}" = worker ]; then workers=$(( workers + 1 )); worker_ips="${worker_ips:+$worker_ips,}${ips[$i]}"; fi
-  if [ "$WORKER_CERT" = per-node ] || [ "${roles[$i]}" = manager ]; then
-    gen_client_cert "$OUT/ca/${names[$i]}" "${names[$i]}"
-  fi
-done
-if [ "$WORKER_CERT" = shared ] && [ "$workers" -gt 0 ]; then
-  gen_client_cert "$OUT/ca/workers" "workers"
-fi
-
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-
-# Allow file: <common name> <ip[,ip...]> <role> <max requests>
-{
-  for i in "${!names[@]}"; do
-    [ "$i" -eq "$boot" ] && continue
-    if [ "$WORKER_CERT" = shared ] && [ "${roles[$i]}" = worker ]; then continue; fi
-    echo "${names[$i]} ${ips[$i]} ${roles[$i]} $MAX_FETCH"
-  done
-  if [ "$WORKER_CERT" = shared ] && [ "$workers" -gt 0 ]; then
-    echo "workers $worker_ips worker $(( workers * MAX_FETCH ))"
-  fi
-  [ -z "$EXTRA_ALLOW" ] || printf '%s\n' "$EXTRA_ALLOW"
-} > "$WORK/allow"
-
-printf '%s=%q\n' BOOTSTRAP_IP "$BOOTSTRAP_IP" REMOTE_PORT "$REMOTE_PORT" > "$WORK/api.env"
-{
-  printf '%s=%q\n' BOOTSTRAP_IP "$BOOTSTRAP_IP" REMOTE_PORT "$REMOTE_PORT" \
-    EXPECTED_NODES "${#names[@]}" MIN_NODES "$MIN_NODES" JOIN_GRACE "$JOIN_GRACE" JOIN_TIMEOUT "$JOIN_WINDOW" \
-    MKE_URL "$MKE_URL" ADMIN_USER "$ADMIN_USER" ADMIN_PASS "$ADMIN_PASS" MKE_FLAGS "$MKE_FLAGS"
-  [ -z "$INSTALL_ENV_EXTRA" ] || printf '%s\n' "$INSTALL_ENV_EXTRA"
-} > "$WORK/install.env"
+gen_prepare
+trap 'rm -rf "$WORK"' EXIT
 
 for i in "${!names[@]}"; do
   name="${names[$i]}"
@@ -104,23 +48,9 @@ for i in "${!names[@]}"; do
   {
     echo "#cloud-config"
     echo "write_files:"
-    if [ "$i" -eq "$boot" ]; then
-      gen_entry /etc/mke3/join/ca.pem 0644 "$OUT/ca/ca.pem"
-      gen_entry /etc/mke3/join/server-cert.pem 0644 "$OUT/ca/$name-cert.pem"
-      gen_entry /etc/mke3/join/server-key.pem 0600 "$OUT/ca/$name-key.pem"
-      gen_entry /etc/mke3/join/allow 0600 "$WORK/allow"
-      gen_entry /etc/mke3/join/api.env 0644 "$WORK/api.env"
-      gen_entry /etc/mke3/install/install.env 0600 "$WORK/install.env"
-    else
-      if [ "$WORKER_CERT" = shared ] && [ "${roles[$i]}" = worker ]; then prefix="$OUT/ca/workers"; else prefix="$OUT/ca/$name"; fi
-      printf 'BOOTSTRAP_IP=%q\nREMOTE_PORT=%q\nNODE_IP=%q\nTLS_DIR=/etc/mke3/join-client/tls\n' \
-        "$BOOTSTRAP_IP" "$REMOTE_PORT" "${ips[$i]}" > "$WORK/join.env"
-      [ -z "$JOIN_ENV_EXTRA" ] || printf '%s\n' "$JOIN_ENV_EXTRA" >> "$WORK/join.env"
-      gen_entry /etc/mke3/join-client/tls/ca.pem 0644 "$OUT/ca/ca.pem"
-      gen_entry /etc/mke3/join-client/tls/client-cert.pem 0644 "$prefix-cert.pem"
-      gen_entry /etc/mke3/join-client/tls/client-key.pem 0600 "$prefix-key.pem"
-      gen_entry /etc/mke3/join-client/join.env 0600 "$WORK/join.env"
-    fi
+    while read -r path mode src; do
+      gen_entry "$path" "$mode" "$src"
+    done < <(gen_node_files "$i")
     [ "$FIREWALLD" = off ] || { echo "bootcmd:"; gen_firewall_bootcmd "${roles[$i]}"; }
     run=()
     [ "$FIREWALLD" = on ] || run+=("systemctl disable --now firewalld")

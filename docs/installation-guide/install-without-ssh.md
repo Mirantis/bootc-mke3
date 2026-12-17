@@ -96,14 +96,62 @@ What the tests cover:
 
 What the tests do not cover: a workload that runs on the node. The run read the setting and did not start a workload.
 
+## Install from an ISO with a kickstart file
+
+The generic ISO has no cloud-init. Use `no-ssh/gen-kickstart.sh` instead of `gen-userdata.sh`. The script takes the same `nodes.conf`. It writes one complete kickstart file for each node (`<name>.ks` by default, see `KS_FILENAME`), the CA and `admin-creds.txt`. The `%post` section of each file writes the same input files as the user-data, and sets firewalld and sshd. The defaults of the script differ from the defaults of `gen-userdata.sh`: `FIREWALLD=off` and `KS_FINISH=reboot`.
+
+1. Write `nodes.conf` as in the quick start. For a cluster with one node, write one `bootstrap` line.
+2. Generate the kickstart files. `IMAGE_REF` is the OCI reference of the image on the ISO. `KS_NETWORK=static` needs `KS_PREFIX`, `KS_GATEWAY` and `KS_DNS`:
+
+   ```sh
+   cd no-ssh
+   MKE_URL=172.31.0.10 IMAGE_REF=<oci reference> \
+     KS_PREFIX=24 KS_GATEWAY=172.31.0.1 KS_DNS=172.31.0.2 \
+     ./gen-kickstart.sh nodes.conf out/
+   ```
+
+3. Give each node its own kickstart file. Name the file `ks.cfg` (for one node, set `KS_FILENAME=ks.cfg`, or rename the file), and put it in the root of a second ISO. Attach the ISO to the node as a second drive. Add `inst.ks=cdrom:/dev/sr1:/ks.cfg` to the kernel arguments of the installer. If the ISO has the volume label `OEMDRV`, Anaconda reads `ks.cfg` from it without this argument.
+4. Start the nodes. By default the kickstart ends with `reboot` (`KS_FINISH`). The node restarts with the installation media still attached. Set `KS_FINISH=poweroff` if you want to remove the media before the first start.
+5. Watch the console of the bootstrap node, as in the quick start.
+
+You can put the settings in a file and not in the environment. Write one `NAME=value` line for each setting, and pass the file with `-c <file>` (for example `./gen-kickstart.sh -c settings.env nodes.conf out/`). Lines that start with `#` are comments. The script reads the file as text. It does not run the file and does not expand the values. A variable that is set in the environment keeps its value, so the environment overrides the file. The file can hold secrets such as `ADMIN_PASS` and `SWARM_TOKEN`. Keep it private and do not commit it. This is an example:
+
+```sh
+MKE_URL=172.31.0.10
+IMAGE_REF=<oci reference>
+KS_NETWORK=static
+KS_PREFIX=24
+KS_GATEWAY=172.31.0.1
+KS_DNS=172.31.0.2
+KS_FILENAME=ks.cfg
+```
+
+The kickstart partitions one disk for UEFI. Set `KS_DISK`, `KS_ROOT_MB`, `KS_SWAP_MB` and `KS_VAR_MB` to change the layout. The script locks the root account unless you set `KS_ROOT_PASSWORD_HASH`. The header of `gen-kickstart.sh` lists all settings. The settings of `gen-userdata.sh` (`FIREWALLD`, `DISABLE_SSHD`, `MIN_NODES` and others) work in the same way.
+
+### DHCP network
+
+Set `KS_NETWORK=dhcp` to leave the address to DHCP. The bootstrap node needs a fixed address, because the endpoint, the certificate and `docker swarm init` use it. Give it a DHCP reservation, and write the reserved address in `nodes.conf`. Do not use a node without a reservation as the bootstrap node.
+
+### Day 2 with a kickstart file
+
+To add nodes to a running cluster, use the day-2 mode. It writes the no-touch join input (`/etc/mke3/swarm-join.env`) and the firewalld rules. It uses no certificates. The file `nodes.conf` has the lines `<name> <ip> <manager|worker>`. The role `manager` opens the firewalld services of a manager. The node joins as a worker, and the operator promotes it later. Write `-` as the address of a node that uses DHCP:
+
+```sh
+SWARM_TOKEN=<worker token> SWARM_MANAGER=<manager address>:2377 IMAGE_REF=<oci reference> \
+  KS_NETWORK=dhcp ./gen-kickstart.sh day2 nodes-day2.conf out-day2/
+```
+
+Read the worker token as described in "Add a node after the install (day 2)". The kickstart file holds the token. Remove the file after the nodes join.
+
 ## Files of the generator
 
 The generator is in the directory `no-ssh/` of this repository.
 
 | Path | Content |
 |---|---|
-| `no-ssh/gen-userdata.sh` | The generator. It writes the certificates and one cloud-config file for each node. |
-| `no-ssh/lib-gen.sh` | The functions of the generator: certificates, input checks, firewalld rules. |
+| `no-ssh/gen-userdata.sh` | The generator for cloud-init. It writes the certificates and one cloud-config file for each node. |
+| `no-ssh/gen-kickstart.sh` | The generator for the ISO. It writes the certificates and one kickstart file for each node. It also has a day-2 mode. |
+| `no-ssh/lib-gen.sh` | The functions of both generators: certificates, input checks, firewalld rules. |
 | `no-ssh/nodes.conf.example` | An example of the node list. |
 
 ## Where the code lives
@@ -149,7 +197,7 @@ The allow file has one line for each client: `<common name> <ip[,ip...]> <role> 
 
 ## Settings of the generator
 
-Set these in the environment of `gen-userdata.sh`:
+Set these in the environment of `gen-userdata.sh`. You can also write them as `NAME=value` lines in a file and pass it with `-c <file>`. The rules of the file are the same as for `gen-kickstart.sh` (see "Install from an ISO with a kickstart file").
 
 | Variable | Default | Meaning |
 |---|---|---|
