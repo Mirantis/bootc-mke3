@@ -119,6 +119,10 @@ gen_validate_nodes() {
     case "${names[$i],,}" in
       ca|workers) echo "ERROR: the node name '${names[$i]}' is reserved. Use another name." >&2; return 1 ;;
     esac
+    for j in "${!names[@]}"; do
+      [ "$j" -lt "$i" ] || continue
+      if [ "${names[$j],,}" = "${names[$i],,}" ]; then echo "ERROR: the node name '${names[$i]}' is used twice (names are compared without case)" >&2; return 1; fi
+    done
     if [ "$mode" = day2 ] && [ "${ips[$i]}" = - ]; then continue; fi
     if [[ ! "${ips[$i]}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
       echo "ERROR: '${ips[$i]}' of ${names[$i]} is not an IPv4 address" >&2; return 1
@@ -131,7 +135,6 @@ gen_validate_nodes() {
     done
     for j in "${!names[@]}"; do
       [ "$j" -lt "$i" ] || continue
-      if [ "${names[$j],,}" = "${names[$i],,}" ]; then echo "ERROR: the node name '${names[$i]}' is used twice (names are compared without case)" >&2; return 1; fi
       if [ "${ips[$j]}" = "${ips[$i]}" ]; then echo "ERROR: the address ${ips[$i]} is used by ${names[$j]} and ${names[$i]}" >&2; return 1; fi
     done
     if [ "${roles[$i]}" != worker ]; then managers=$(( managers + 1 )); fi

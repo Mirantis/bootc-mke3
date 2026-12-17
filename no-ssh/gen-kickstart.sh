@@ -133,6 +133,7 @@ docker_daemon_json() {
     if [[ ! "$DOCKER_BIP" =~ ^[0-9.]+/[0-9]+$ ]] || ! ipv4 "${DOCKER_BIP%/*}"; then
       die "DOCKER_BIP must be an address with a prefix length, for example 10.253.0.1/24"
     fi
+    gen_check_number "the prefix length of DOCKER_BIP" "${DOCKER_BIP#*/}" 1 30 || exit 1
     items+=("  \"bip\": \"$DOCKER_BIP\"")
   fi
   if [ -n "$DOCKER_POOLS" ]; then
@@ -143,6 +144,8 @@ docker_daemon_json() {
       if [[ "$pool" != *:* ]] || [[ ! "$base" =~ ^[0-9.]+/[0-9]+$ ]] || ! ipv4 "${base%/*}" || [[ ! "$size" =~ ^[0-9]+$ ]]; then
         die "DOCKER_POOLS must be base/length:size, for example 10.254.0.0/16:24 (got '$pool')"
       fi
+      gen_check_number "the prefix length of the base in DOCKER_POOLS ($pool)" "${base#*/}" 1 30 || exit 1
+      gen_check_number "the size in DOCKER_POOLS ($pool). It must not be smaller than the prefix length of the base. The size" "$size" "${base#*/}" 32 || exit 1
       joined="${joined:+$joined, }{\"base\": \"$base\", \"size\": $size}"
     done
     items+=("  \"default-address-pools\": [$joined]")
@@ -182,10 +185,11 @@ text
 $KS_FINISH
 
 ### Partitioning (UEFI, one disk)
+ignoredisk --only-use=$KS_DISK
 zerombr
 clearpart --all --initlabel --drives=$KS_DISK
-part /boot/efi --fstype=efi --size=600
-part /boot --fstype=xfs --size=1024
+part /boot/efi --fstype=efi --ondisk=$KS_DISK --size=600
+part /boot --fstype=xfs --ondisk=$KS_DISK --size=1024
 part pv.01 --fstype=lvmpv --ondisk=$KS_DISK --size=1 --grow
 volgroup vgroot pv.01
 logvol / --vgname=vgroot --name=root --fstype=xfs --size=$KS_ROOT_MB
