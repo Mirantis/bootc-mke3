@@ -537,18 +537,29 @@ renders a map has varied between `kubectl` versions.
 `kubectl apply` is not a workaround on its own: client-side apply also
 retains the defaulted field.
 
-This recovery procedure has **not been exercised on a live cluster**. The
-upgrade path itself has — see the verification recorded on PRODENG-3820 —
-but that run used a controller already carrying the fix and never needed
-this patch.
+**Re-applying the `ClusterUpgrade` after the failure.** A CR that reached
+`Failed` is terminal, so re-applying the same manifest changes nothing —
+delete it and create an identical CR under a new name:
 
-The only evidence for the patch itself is client-side: applying it with
-`kubectl patch --local` to a Deployment in the pre-patch state
-(`type: RollingUpdate` with `maxSurge`/`maxUnavailable` 25%) yields
-`type: Recreate` with no `rollingUpdate` key. That proves the patch
-document transforms the object as intended. It does **not** prove an API
-server accepts the result, does not exercise server-side defaulting, and
-does not prove the subsequent `ClusterUpgrade` re-apply succeeds.
+```sh
+kubectl delete clusterupgrade <name>
+kubectl apply -f <same spec, new metadata.name>
+```
+
+Every step the first CR completed is a no-op the second time, so the new CR
+reaches `Completed` quickly rather than repeating the OS switch.
+
+This recovery procedure **has been exercised on a live cluster**
+(2026-12-10, 23 nodes, MKE 3.9.7 → 3.9.9): a cluster running
+`cluster-upgrade-controller` 0.2.1 — which predates the fix — upgraded to an
+image pinning SUC v0.20.2 and failed at `mke3-controllers-upgrade` with
+exactly the error above, having completed every earlier step. The live
+Deployment was in the documented pre-patch state
+(`{"rollingUpdate":{"maxSurge":"25%","maxUnavailable":"25%"},"type":"RollingUpdate"}`).
+The patch applied cleanly, both checks above then passed, `kubectl -n
+system-upgrade rollout status deploy/system-upgrade-controller` reported
+success, and the re-applied `ClusterUpgrade` reached `Completed` in about
+three minutes with `MKE3ControllersUpgraded=True` and SUC running v0.20.2.
 
 ## Rollback
 
