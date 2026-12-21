@@ -15,7 +15,7 @@ firewalld stays on by default (see `FIREWALLD` in "Settings of the generator").
 
 You need these things before you start:
 
-- An image from `bootc-mirantis` that has the endpoint scripts and units. Build it from the branch `PRODENG-3894`, at commit `1fae774` or later. On a node of the image, `ls /usr/libexec/mke3/` must list `endpoint-install`, `endpoint-join` and `join-handler`. An image from before the branch does not work. The install of the platform controllers needs an image that also has `controllers-install` and `suc-priv-grant` in this directory. An image without them installs MKE and no controllers. An image from before commit `1fae774` has no firewalld support in the controller. With such an image, set `FIREWALLD=off`.
+- An image from `bootc-mirantis` that has the endpoint scripts and units. Build it from the branch `PRODENG-3894`, at commit `1fae774` or later. On a node of the image, `ls /usr/libexec/mke3/` must list `endpoint-install`, `endpoint-join` and `join-handler`. An image from before the branch does not work. The install of the platform controllers needs an image from `bootc-mirantis` at commit `f01fe96` or later. This image also has `controllers-install` and `suc-priv-grant` in this directory. An image from before this commit installs MKE and no controllers. An image from before commit `1fae774` has no firewalld support in the controller. With such an image, set `FIREWALLD=off`.
 - A cloud image with cloud-init (AMI or QCOW2). Bare metal is not tested.
 - A fixed IPv4 address for each node. The endpoint accepts a request from a node only from its address. This must be the address that the node uses to reach the bootstrap node.
 - On your machine: a checkout of this repository, and `bash`, `openssl`, `gzip` and `base64`.
@@ -55,7 +55,7 @@ Follow these steps:
 5. Watch the bootstrap node. Its console shows lines that start with `endpoint-install:`. The install is complete when the console shows `endpoint-install: done`. The console shows `controllers-install: controllers ready` just before it. In the AWS tests this took about 7 minutes after the start of the bootstrap node. The other nodes log `endpoint-join: done` when they have joined. The EC2 console shows only the last 64 KB, so read it from time to time:
 
    ```sh
-   aws ec2 get-console-output --instance-id <id> --latest --output text | grep 'endpoint-'
+   aws ec2 get-console-output --instance-id <id> --latest --output text | grep -E 'endpoint-|controllers-install:'
    ```
 
 6. Check the cluster. MKE answers with `OK`, and all nodes are `ready`:
