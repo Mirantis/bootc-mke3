@@ -2,6 +2,8 @@
 
 This experimental feature installs a cluster from one bootstrap manager. Each other node gets the worker join token from a small mTLS endpoint on the bootstrap node. No node has a Docker API listener, and Docker does not restart.
 
+After MKE, the bootstrap manager also installs the platform controllers from the image: System Upgrade Controller (SUC), `cluster-upgrade-controller` and `machine-config-controller`. You need no workstation step and no `kubectl` for this. See "Platform controllers".
+
 Earlier versions had two more designs. In the push design, the bootstrap node called the Docker API of each other node. In the pull design, each other node called the Docker API of the bootstrap node. Both designs left a root-equivalent Docker API open until a close step, and both restarted Docker. They are removed. They are in the history of this repository, in commit `417d108`.
 
 > [!WARNING]
@@ -13,7 +15,7 @@ firewalld stays on by default (see `FIREWALLD` in "Settings of the generator").
 
 You need these things before you start:
 
-- An image from `bootc-mirantis` that has the endpoint scripts and units. Build it from the branch `PRODENG-3894`, at commit `1fae774` or later. On a node of the image, `ls /usr/libexec/mke3/` must list `endpoint-install`, `endpoint-join` and `join-handler`. An image from before the branch does not work. An image from before commit `1fae774` has no firewalld support in the controller. With such an image, set `FIREWALLD=off`.
+- An image from `bootc-mirantis` that has the endpoint scripts and units. Build it from the branch `PRODENG-3894`, at commit `1fae774` or later. On a node of the image, `ls /usr/libexec/mke3/` must list `endpoint-install`, `endpoint-join` and `join-handler`. An image from before the branch does not work. The install of the platform controllers needs an image that also has `controllers-install` and `suc-priv-grant` in this directory. An image without them installs MKE and no controllers. An image from before commit `1fae774` has no firewalld support in the controller. With such an image, set `FIREWALLD=off`.
 - A cloud image with cloud-init (AMI or QCOW2). Bare metal is not tested.
 - A fixed IPv4 address for each node. The endpoint accepts a request from a node only from its address. This must be the address that the node uses to reach the bootstrap node.
 - On your machine: a checkout of this repository, and `bash`, `openssl`, `gzip` and `base64`.
@@ -50,7 +52,7 @@ Follow these steps:
      --user-data fileb://out/mke-boot.cloud-config.yaml
    ```
 
-5. Watch the bootstrap node. Its console shows lines that start with `endpoint-install:`. The install is complete when the console shows `endpoint-install: done`. In the AWS tests this took about 7 minutes after the start of the bootstrap node. The other nodes log `endpoint-join: done` when they have joined. The EC2 console shows only the last 64 KB, so read it from time to time:
+5. Watch the bootstrap node. Its console shows lines that start with `endpoint-install:`. The install is complete when the console shows `endpoint-install: done`. The console shows `controllers-install: controllers ready` just before it. In the AWS tests this took about 7 minutes after the start of the bootstrap node. The other nodes log `endpoint-join: done` when they have joined. The EC2 console shows only the last 64 KB, so read it from time to time:
 
    ```sh
    aws ec2 get-console-output --instance-id <id> --latest --output text | grep 'endpoint-'
@@ -65,7 +67,16 @@ Follow these steps:
    curl -sk -H "Authorization: Bearer $TOKEN" https://<MKE_URL>/nodes | jq -r '.[] | [.Status.Addr,.Spec.Role,.Status.State] | @tsv'
    ```
 
-7. Remove `out/` or keep it in a safe place. It holds the admin password and keys. The cloud-init copies of the user-data on the nodes also hold secrets. The limits are in the runbook `docs/runbooks/no-ssh-install-endpoint.md` of `bootc-mirantis`.
+7. Check the platform controllers (optional). The console of the bootstrap node shows `controllers-install: controllers ready`. To see the Deployments, use the client bundle of MKE (see [Access the cluster](../operations-guide/access-cluster.md)):
+
+   ```sh
+   kubectl get deploy -n mke cluster-upgrade-controller
+   kubectl get deploy -n system-upgrade system-upgrade-controller machine-config-controller
+   ```
+
+   All three Deployments must show `1/1` ready.
+
+8. Remove `out/` or keep it in a safe place. It holds the admin password and keys. The cloud-init copies of the user-data on the nodes also hold secrets. The limits are in the runbook `docs/runbooks/no-ssh-install-endpoint.md` of `bootc-mirantis`.
 
 If the install stops, read the exit code in "Exit codes and behavior on failure". To add a node later, see "Add a node after the install (day 2)".
 
@@ -177,6 +188,38 @@ The swarm handshake goes from each node to `<bootstrap>:2377`. The port `2377/tc
 8. The controller checks that each swarm node got its token from the endpoint. The old token is dead at this point, so no node can join between the check and the install. A node that the endpoint never served stops the install with exit code 65. The controller runs this check on every start until the MKE install starts.
 9. The controller removes the workers that are down, because MKE waits for them. Then it checks that `MIN_NODES` nodes and all managers are healthy. After a restart of the controller, it first waits until the nodes are healthy. If a removal fails, the controller stops with exit code 1, and the unit starts it again.
 10. The controller runs `mirantis/ucp install` and waits until MKE answers and all nodes are healthy.
+11. The controller installs the platform controllers (see "Platform controllers"). Then it shreds `install.env` and logs `endpoint-install: done`.
+
+## Platform controllers
+
+After the MKE install, the controller runs `/usr/libexec/mke3/controllers-install` on the bootstrap manager. The script installs three controllers from `/usr/share/mke-controllers/` of the image:
+
+| Controller | Namespace |
+|---|---|
+| System Upgrade Controller (SUC) | `system-upgrade` |
+| `cluster-upgrade-controller` | `mke` |
+| `machine-config-controller` | `system-upgrade` |
+
+The script does these steps:
+
+1. It logs in to the MKE API on the node as the admin.
+2. It gives SUC the pod privileges and the node scheduling that it needs. It changes the MKE config only when the config does not have these settings. This is the same change as in the Ansible path.
+3. It downloads the client bundle to a directory on tmpfs. It removes the bundle when it ends.
+4. It runs `kubectl` in the `rancher/kubectl` container image that the image preloaded. It never pulls an image, so an air-gapped network works.
+5. It applies the manifests of the image: the CRD and the manifest of SUC, the manifest of `cluster-upgrade-controller` and the manifest of `machine-config-controller`.
+6. It waits until all CRDs exist and the three Deployments are ready.
+
+The result is the same as the result of the Ansible path, with the default settings. The pod images are the versions in `/usr/share/mke-controllers/versions.txt`. See [Post-install controllers](install-controllers.md).
+
+The script is idempotent. If it fails, the controller exits with code 1, and the unit starts it again after 30 seconds. The controller shreds `install.env` only after the script succeeds. Until then, the admin password stays on the node.
+
+To skip the controllers, add this line to `install.env` with the generator setting `INSTALL_ENV_EXTRA`:
+
+```sh
+MKE_URL=172.31.0.10 INSTALL_ENV_EXTRA='INSTALL_CONTROLLERS=false' ./gen-userdata.sh nodes.conf out/
+```
+
+Do not use this install and the Ansible installer on the same cluster. The Ansible installer applies the same controllers again.
 
 ## The endpoint
 
@@ -211,6 +254,7 @@ Set these in the environment of `gen-userdata.sh`. You can also write them as `N
 | `ADMIN_USER`, `ADMIN_PASS`, `REMOTE_PORT`, `CERT_DAYS`, `MKE_FLAGS` | see the generator | The MKE login, the port of the endpoint, the lifetime of the certificates and the flags of `ucp install`. |
 | `USERDATA_WARN_BYTES` | 16384 | The generator warns when a file is larger. AWS EC2 refuses more than 16384 bytes of user-data. Compress the file with `gzip -9 -n` and pass it with `fileb://`. cloud-init reads gzip data. |
 | `EXTRA_ALLOW` | empty | More allow-file lines with the role `test`. For tests only. |
+| `INSTALL_ENV_EXTRA` | empty | More lines for `install.env` of the bootstrap node. Use `INSTALL_CONTROLLERS=false` to skip the platform controllers. |
 
 ## Log lines for missing nodes
 
@@ -229,6 +273,7 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 | Controller | 65 | The swarm has more nodes than expected, or a node joined that the endpoint never served. | No |
 | Controller | 67 | Too few nodes are healthy, or a promoted manager did not become healthy. | No |
 | Controller | 68 | The MKE install was interrupted, and MKE does not answer or is not complete. | No |
+| Controller | 1 | The install of the platform controllers failed, or a worker that is down could not be removed. | Yes, after 30 seconds |
 | Join client | 66 | The endpoint denied the request (403). | No |
 | Join client | 69 | The node is in another swarm. | No |
 
@@ -249,6 +294,7 @@ The controller also logs the nodes that are in the swarm but not healthy. When t
 | The controller, the join client, the endpoint handler and their units. | A CA, a server certificate and key for the bootstrap node, and a client certificate and key for each other node. |
 | The firewalld services for the MKE ports and for the endpoint port. | The allow file, with the address and the request limit of each node. |
 | The MKE images, loaded by `mke-images.service`. The install does not need a binary from a bucket. | `install.env` with the MKE URL and the admin password. |
+| The platform controllers: the manifests and the preloaded images in `/usr/share/mke-controllers/`, and the script `controllers-install`. | |
 | | The firewalld rules and the sshd mask (`bootcmd` and `runcmd`). |
 
 `gen-userdata.sh` writes all the files in the right column. The admin password and the keys are in the user-data. This is accepted. The limits are in the runbook `docs/runbooks/no-ssh-install-endpoint.md` of `bootc-mirantis`.
