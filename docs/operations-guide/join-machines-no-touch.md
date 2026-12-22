@@ -325,20 +325,24 @@ node is broken. Don't block a batch, or start troubleshooting, on
 `docker node ls`/the MKE UI alone; cross-check `kubectl get nodes` first.
 
 > [!NOTE]
-> `Ready` in `kubectl get nodes` does not mean the node's local firewall is
-> configured yet. `mke-images.service` is ordered `Before=getty.target`
-> (`WantedBy=getty.target`), which places it ahead of `multi-user.target` in
-> the boot sequence — and `cloud-final.service` (the unit that runs
-> cloud-init's `runcmd`, i.e. the firewalld steps above on
-> cloud builds) depends on `multi-user.target`. `mke-images.service` loading
-> the baked-in product/controller image tars can take several minutes, so on
-> a freshly no-touch-joined node the kubelet/swarm-join path can report
-> `Ready` well before `cloud-final.service` has run and opened the firewall.
-> The gap self-heals — `cloud-final.service` always runs eventually — but
-> automation that joins a node and immediately probes/execs against it over
-> the cluster ports (rather than waiting on the join handshake alone, which
-> is outbound-only) should wait for `systemctl is-active mke-images` on that
-> node first, or tolerate closed ports for a few minutes after `Ready`.
+> `Ready` in `kubectl get nodes` does not mean the local firewall of the node is
+> configured yet. `cloud-final.service` runs the `runcmd` of cloud-init. On
+> cloud builds, this is where the firewalld steps above run. The unit starts
+> after `multi-user.target`.
+>
+> `swarm-join.service` and `mke3-endpoint-join.service` start after
+> `mke-images.service` has ended. `mke-images.service` loads the product and
+> controller images, and it can take several minutes. `multi-user.target` waits
+> for it. So a node joins when the images are loaded, and `cloud-final.service`
+> starts soon after the join. The gap between `Ready` and the open firewall is
+> short, but it is not zero. A join does not wait for a failed
+> `mke-images.service`.
+>
+> An image that has no such order joins the node before the images are loaded.
+> There the gap can be several minutes. Automation can probe a joined node over
+> the cluster ports. It must wait until `cloud-final.service` ends on that node.
+> Or it must tolerate closed ports for a short time after `Ready`. The join
+> handshake is outbound-only and needs no open port.
 
 On the joined machine (if you have access):
 
