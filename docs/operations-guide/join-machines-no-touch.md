@@ -267,9 +267,18 @@ Boot the machine. It joins as a worker. Wait until `kubectl get nodes` shows
 it as `Ready`.
 
 On the cloud path, the firewall rules open when `cloud-final.service` runs.
-This can be minutes later than `Ready`. See the note under [Expected
-Results](#expected-results). Wait for the first boot to finish before you
-promote the machine.
+This can be minutes later than `Ready`. In an AWS test, the `runcmd` form
+opened the ports about five minutes after the machine became `Ready`. See the
+note under [Expected Results](#expected-results).
+
+Check the firewall from a machine in the cluster network before you promote:
+
+```
+nc -vz <machine-ip> 6443
+```
+
+The answer `No route to host` means that the firewall still blocks the port.
+Promote the machine when the answer is no longer `No route to host`.
 
 ### Step 3: Promote one machine at a time
 
