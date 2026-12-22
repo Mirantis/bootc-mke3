@@ -21,6 +21,13 @@ this.
    docker node ls
    kubectl get nodes
    ```
+4. For a promotion: the machine already has the manager firewalld services.
+   These are `mke_manager_external` and `mke_manager_internal` in the zone
+   `public`, and `mke_manager_self` in the zone `trusted`. A worker that has
+   only the worker services stays `Down` after the promotion and never joins
+   the Raft group. Without SSH, nobody can add the services afterwards. See
+   [Add a manager](join-machines-no-touch.md#add-a-manager-join-then-promote)
+   for the provisioning payload.
 
 ### Manager count and quorum
 
@@ -54,6 +61,8 @@ docker info --format '{{.Swarm.Managers}} managers, {{.Swarm.Nodes}} nodes'
 `ManagerStatus` is empty for workers, and one manager reports `Leader`.
 
 ### 2. Promote a worker to manager
+
+Make sure the machine has the manager firewalld services (requirement 4).
 
 ```sh
 docker node promote <machine-name>
@@ -102,6 +111,15 @@ reports `Down` in Swarm for a few seconds in the middle of that. It should reach
 minutes, treat it as a node problem rather than a role problem: inspect the
 machine's engine and its MKE containers rather than re-issuing the role change.
 
+### The machine stays `Down` and has no `ManagerStatus`
+
+The machine probably has only the worker firewalld services. It never joins the
+Raft group, because the firewall blocks the manager ports. Do not repeat the promotion.
+Without SSH, nobody can open the ports on the machine. Remove the machine, as
+[Expel a machine from the cluster](expel-machine.md) describes. Then provision
+a replacement with the manager firewalld services. See [Add a
+manager](join-machines-no-touch.md#add-a-manager-join-then-promote).
+
 ### Demotion appears to do nothing at the Kubernetes layer
 
 MKE owns that side. The `node-role.kubernetes.io/master` label and
@@ -139,7 +157,8 @@ different reason: draining a manager is disruptive.
 
 ### How do I replace a manager?
 
-Promote the replacement. Confirm that the new manager is `Ready` and that the
+Promote the replacement. The replacement must have the manager firewalld
+services (requirement 4). Confirm that the new manager is `Ready` and that the
 manager count is one more than before. If the count was odd before, it is even
 for a short time. This is not a fault, because the cluster tolerates the same
 number of manager failures as it did before the promotion.
