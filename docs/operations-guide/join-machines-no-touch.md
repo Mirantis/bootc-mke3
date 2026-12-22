@@ -333,10 +333,12 @@ node is broken. Don't block a batch, or start troubleshooting, on
 > `swarm-join.service` and `mke3-endpoint-join.service` start after
 > `mke-images.service` has ended. `mke-images.service` loads the product and
 > controller images, and it can take several minutes. `multi-user.target` waits
-> for it. So a node joins when the images are loaded, and `cloud-final.service`
-> starts soon after the join. The gap between `Ready` and the open firewall is
-> short, but it is not zero. A join does not wait for a failed
-> `mke-images.service`.
+> for it, and `cloud-final.service` starts after `multi-user.target`. So the join
+> units and `cloud-final.service` both start when the images are loaded. Nothing
+> orders `cloud-final.service` after the join. It can run while the join
+> retries. The firewall opens when `cloud-final.service` has run. So the gap
+> between `Ready` and the open firewall is short, but it is not zero. A join
+> does not wait for a failed `mke-images.service`.
 >
 > An image that has no such order joins the node before the images are loaded.
 > There the gap can be several minutes. Automation can probe a joined node over
