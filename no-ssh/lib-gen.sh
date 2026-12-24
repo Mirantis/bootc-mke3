@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # The sourcing scripts use the variables that this file sets.
 # POC: functions for gen-userdata.sh and gen-kickstart.sh.
+# These scripts are convenience helpers. They are not a fully supported piece of code.
 # Source this file. The file sets no shell options.
 # WARNING: the generated files contain private keys and the MKE admin password.
 
@@ -67,6 +68,26 @@ gen_init() {
   case "$ADMIN_USER" in ''|*[!A-Za-z0-9._-]*) echo "ERROR: ADMIN_USER must have only letters, digits, dot, underscore and hyphen" >&2; return 1 ;; esac
   umask 077
   mkdir -p "$OUT/ca"
+}
+
+# gen_day2_init <usage text> <nodes.conf> <output dir>
+# The day-2 counterpart of gen_init. It checks the join input (SWARM_TOKEN, SWARM_MANAGER, FIREWALLD, DISABLE_SSHD),
+# reads the node list in the day-2 format and makes the output directory. The caller sets the defaults of FIREWALLD
+# and DISABLE_SSHD before it calls this function. The function sets NODES_CONF, OUT and the arrays of gen_parse_nodes.
+gen_day2_init() {
+  local usage=$1
+  NODES_CONF="${2:?$usage}"
+  OUT="${3:?$usage}"
+  : "${SWARM_TOKEN:?set SWARM_TOKEN (the worker join token of the running cluster)}"
+  : "${SWARM_MANAGER:?set SWARM_MANAGER (<address of a manager>:2377)}"
+  [[ "$SWARM_TOKEN" =~ ^SWMTKN-1-[A-Za-z0-9-]+$ ]] || { echo "ERROR: SWARM_TOKEN is not a swarm join token (SWMTKN-1-...)" >&2; return 1; }
+  [[ "$SWARM_MANAGER" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || { echo "ERROR: SWARM_MANAGER must be <address>:<port>, for example 10.0.0.10:2377" >&2; return 1; }
+  gen_check_number "the port of SWARM_MANAGER" "${SWARM_MANAGER##*:}" 1 65535 || return 1
+  case "$FIREWALLD" in on|off) ;; *) echo "ERROR: FIREWALLD must be on or off" >&2; return 1 ;; esac
+  case "$DISABLE_SSHD" in 0|1) ;; *) echo "ERROR: DISABLE_SSHD must be 0 or 1" >&2; return 1 ;; esac
+  umask 077
+  gen_parse_nodes day2 || return 1
+  mkdir -p "$OUT"
 }
 
 # gen_check_number <name> <value> <min> <max>: succeed when the value is an integer in the range.

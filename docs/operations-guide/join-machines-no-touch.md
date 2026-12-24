@@ -17,6 +17,9 @@ The standard operating procedure is batch-oriented:
    invalidates the issued token, so a leaked credential is no longer a risk.
    Already-joined machines are unaffected.
 
+This guide joins workers. To add a manager, join the machine as a worker and
+promote it. See [Add a manager](#add-a-manager-join-then-promote).
+
 For how the mechanism works internally, see the
 [no-touch join description](no-touch-join.md).
 
@@ -36,9 +39,13 @@ For how the mechanism works internally, see the
 |---|---|
 | Join minimum | `2377/tcp`, `7946/tcp+udp`, `4789/udp` |
 | Full post-join operation | `mke_worker_internal`: `179/tcp`, `4789/udp`, `7946/tcp+udp`, `9091/tcp`, `9100/tcp`, `10250/tcp`, `12376/tcp`; `mke_worker_self`: `6444/tcp`, `9099/tcp`, `10248/tcp`, `12378/tcp`, `12389/tcp` |
+| Promotion to manager | The services `mke_manager_external` and `mke_manager_internal` open these ports in the zone `public`: `443/tcp`, `2376/tcp`, `2377/tcp`, `6443/tcp`, `9055/tcp`, `12379-12388/tcp`, `12391/tcp`, `12392/tcp`. The service `mke_manager_self` opens ports in the zone `trusted`. |
 
-Both service definitions are visible via `firewall-cmd --get-services` on any
-manager. Opening only the join-minimum set is enough for the join handshake
+The service definitions are visible via `firewall-cmd --get-services` on any
+manager. To list the ports of one service, run
+`firewall-cmd --info-service=<name>`. The ports of the promotion row come from
+a check of the AMI `bootc-mke3-r9.8-mcr29.6.1.1-mke3.9.6-cloud-20260928-85`.
+Opening only the join-minimum set is enough for the join handshake
 itself, but a later `ucp upgrade checks` run — or any full-cluster health
 probe — will fail naming blocked ports once it reaches past the
 join-minimum set. Provision the full set at the AWS security-group (or
@@ -86,7 +93,8 @@ copying an example below.
 Append to the kickstart `%post`: the credential file, plus the optional
 items from [What else should the provisioning payload
 include?](#what-else-should-the-provisioning-payload-include) — here the
-firewalld services, in the correct zones:
+firewalld services, in the correct zones. Use `firewall-offline-cmd`, not
+`firewall-cmd`:
 
 ```
 %post --erroronfail
@@ -97,15 +105,21 @@ SWARM_MANAGER=10.0.0.10:2377
 EOF
 chmod 600 /etc/mke3/swarm-join.env
 
-firewall-cmd --zone=trusted --add-interface=lo --permanent
-firewall-cmd --zone=public --add-service=mke_worker_internal --permanent
-firewall-cmd --zone=trusted --add-service=mke_worker_self --permanent
-firewall-cmd --reload
+firewall-offline-cmd --zone=trusted --add-interface=lo
+firewall-offline-cmd --zone=public --add-service=mke_worker_internal
+firewall-offline-cmd --zone=trusted --add-service=mke_worker_self
 %end
 ```
 
 The credential file is written to disk but shredded automatically after a
 confirmed join.
+
+The installer runs `%post` in a chroot where firewalld does not run.
+`firewall-cmd` needs the running daemon, so it fails there. In a container
+without a running firewalld, `firewall-cmd --permanent` exits with code 36
+(`DBUS_ERROR`). `firewall-offline-cmd` edits the configuration files
+directly and exits with code 0. firewalld reads the files at first boot, so
+the kickstart needs no reload.
 
 #### Cloud (cloud-init user-data — cloud builds only; tmpfs delivery)
 
@@ -167,6 +181,132 @@ Rotation invalidates the token used for the batch: even if a copy leaked
 longer be used to join the cluster. Machines that already joined are
 unaffected. The next batch starts again at step 1 with the fresh token.
 
+## Add a manager (join, then promote)
+
+The no-touch join adds only workers. To add a manager, join the machine as a
+worker, then promote it with `docker node promote`. The promotion needs no SSH.
+
+The machine must have the manager firewalld rules before the promotion. A
+machine that has only the worker rules stays `Down`, has an empty
+`ManagerStatus` and never joins the Raft group. Without SSH, nobody can open
+the ports afterwards. Put the manager rules in the provisioning payload.
+
+> [!NOTE]
+> The no-touch join does not change a machine that the Ansible installer set
+> up as a worker. The installer opens only the worker services. With the
+> default settings, it then masks `sshd` and revokes the sudo access of the
+> install user. Nobody can add the manager services to such a worker without
+> break-glass access. Do not retrofit it. Provision a new machine as described
+> below. To replace the old worker, expel it after the new machine works. See
+> [Expel a machine from the cluster](expel-machine.md).
+
+### Step 1: Provision the machine with the manager rules
+
+Use the same payload as for a worker, with two differences:
+
+1. Open the manager services, not the worker services.
+2. Open the manager ports in the network layer (see the [port
+   requirements](#port-requirements)).
+
+The installer gives a manager only the manager services
+(`ansible/tasks/mke-open-ports-tasks.yml`). Do not add the worker services.
+
+| Zone | Services |
+|---|---|
+| `public` | `mke_manager_external`, `mke_manager_internal` |
+| `trusted` | `mke_manager_self`, and the interface `lo` |
+
+Kickstart `%post`:
+
+```
+%post --erroronfail
+install -d -m 0700 /etc/mke3
+cat > /etc/mke3/swarm-join.env <<'EOF'
+SWARM_TOKEN=SWMTKN-1-<your-worker-token>
+SWARM_MANAGER=10.0.0.10:2377
+EOF
+chmod 600 /etc/mke3/swarm-join.env
+
+firewall-offline-cmd --zone=trusted --add-interface=lo
+firewall-offline-cmd --zone=public --add-service=mke_manager_external
+firewall-offline-cmd --zone=public --add-service=mke_manager_internal
+firewall-offline-cmd --zone=trusted --add-service=mke_manager_self
+%end
+```
+
+Cloud-init user-data (cloud builds only):
+
+```yaml
+#cloud-config
+write_files:
+  - path: /run/mke3/swarm-join.env
+    permissions: '0600'
+    content: |
+      SWARM_TOKEN=SWMTKN-1-<your-worker-token>
+      SWARM_MANAGER=10.0.0.10:2377
+runcmd:
+  - firewall-cmd --zone=trusted --add-interface=lo --permanent
+  - firewall-cmd --zone=public --add-service=mke_manager_external --permanent
+  - firewall-cmd --zone=public --add-service=mke_manager_internal --permanent
+  - firewall-cmd --zone=trusted --add-service=mke_manager_self --permanent
+  - firewall-cmd --reload
+```
+
+The token is the **worker** token. The machine joins as a worker.
+
+The helper scripts `no-ssh/gen-kickstart.sh` and `no-ssh/gen-userdata.sh` write
+these payloads. Use the mode `day2` and the role `manager` in the node list.
+See [Add a node after the install (day
+2)](../installation-guide/install-without-ssh.md#add-a-node-after-the-install-day-2).
+The scripts are convenience helpers. They are not a fully supported piece of
+code.
+
+### Step 2: Join the machine and wait for the firewall
+
+Boot the machine. It joins as a worker. Wait until `kubectl get nodes` shows
+it as `Ready`.
+
+On the cloud path, the firewall rules open when `cloud-final.service` runs.
+This can be minutes later than `Ready`. In an AWS test, the `runcmd` form
+opened the ports about five minutes after the machine became `Ready`. See the
+note under [Expected Results](#expected-results).
+
+Check the firewall from a machine in the cluster network before you promote:
+
+```
+nc -vz <machine-ip> 6443
+```
+
+The answer `No route to host` means that the firewall still blocks the port.
+Promote the machine when the answer is no longer `No route to host`.
+
+### Step 3: Promote one machine at a time
+
+Run this command from an MKE client bundle ([Access the
+cluster](access-cluster.md)):
+
+```
+docker node promote <machine-name>
+```
+
+The machine name is the hostname that `docker node ls` shows. Wait until
+`docker node ls` shows `Reachable` as the `ManagerStatus` of the machine.
+Then promote the next machine. Keep the number of managers odd. See [Promote
+and demote machines](promote-demote-machine.md).
+
+### Step 4: Rotate the join token
+
+The promotion does not use the join token. Rotate the worker token after the
+last machine of the batch joins, as in step 4 of the worker procedure.
+
+### How to check the result
+
+The machine is a reachable manager when all of these are true:
+
+- `docker node ls` shows the machine as `Ready` and `Reachable`.
+- `kubectl get nodes` shows the machine as `Ready`, with the role `master`.
+- `docker info --format '{{.Swarm.Managers}}'` shows the expected number of managers.
+
 ## Expected Results
 
 On a manager, `kubectl get nodes` is the authoritative check — confirm the
@@ -185,20 +325,26 @@ node is broken. Don't block a batch, or start troubleshooting, on
 `docker node ls`/the MKE UI alone; cross-check `kubectl get nodes` first.
 
 > [!NOTE]
-> `Ready` in `kubectl get nodes` does not mean the node's local firewall is
-> configured yet. `mke-images.service` is ordered `Before=getty.target`
-> (`WantedBy=getty.target`), which places it ahead of `multi-user.target` in
-> the boot sequence — and `cloud-final.service` (the unit that runs
-> cloud-init's `runcmd`, i.e. the firewalld steps above on
-> cloud builds) depends on `multi-user.target`. `mke-images.service` loading
-> the baked-in product/controller image tars can take several minutes, so on
-> a freshly no-touch-joined node the kubelet/swarm-join path can report
-> `Ready` well before `cloud-final.service` has run and opened the firewall.
-> The gap self-heals — `cloud-final.service` always runs eventually — but
-> automation that joins a node and immediately probes/execs against it over
-> the cluster ports (rather than waiting on the join handshake alone, which
-> is outbound-only) should wait for `systemctl is-active mke-images` on that
-> node first, or tolerate closed ports for a few minutes after `Ready`.
+> `Ready` in `kubectl get nodes` does not mean the local firewall of the node is
+> configured yet. `cloud-final.service` runs the `runcmd` of cloud-init. On
+> cloud builds, this is where the firewalld steps above run. The unit starts
+> after `multi-user.target`.
+>
+> `swarm-join.service` and `mke3-endpoint-join.service` start after
+> `mke-images.service` has ended. `mke-images.service` loads the product and
+> controller images, and it can take several minutes. `multi-user.target` waits
+> for it, and `cloud-final.service` starts after `multi-user.target`. So the join
+> units and `cloud-final.service` both start when the images are loaded. Nothing
+> orders `cloud-final.service` after the join. It can run while the join
+> retries. The firewall opens when `cloud-final.service` has run. So the gap
+> between `Ready` and the open firewall is short, but it is not zero. A join
+> does not wait for a failed `mke-images.service`.
+>
+> An image that has no such order joins the node before the images are loaded.
+> There the gap can be several minutes. Automation can probe a joined node over
+> the cluster ports. It must wait until `cloud-final.service` ends on that node.
+> Or it must tolerate closed ports for a short time after `Ready`. The join
+> handshake is outbound-only and needs no open port.
 
 On the joined machine (if you have access):
 
@@ -244,21 +390,11 @@ sudo systemctl status swarm-join.service
 No — the mechanism joins **workers only**. After the initial install, a new
 manager is added by no-touch-joining the machine as a worker and then
 promoting it with `docker node promote` from an MKE client bundle, which
-needs no SSH to the machine: see [Promote or demote a
-machine](promote-demote-machine.md). Promote only once the machine reports
-`Ready`, and note the fault-tolerance window that runbook describes while
-manager count is even. The Ansible installer joins managers at install time
+needs no SSH to the machine. The machine must have the manager firewall
+services in its provisioning payload before the promotion. See [Add a
+manager](#add-a-manager-join-then-promote) for the payload, the order of the
+steps and the check. The Ansible installer joins managers at install time
 only.
-
-Open the manager firewall services before promoting, if the machine's
-provisioning payload opened only the worker ones (as the examples in this
-guide do). A promoted machine needs the services the installer gives a
-manager — `mke_manager_external` and `mke_manager_internal` in the `public`
-zone, `mke_manager_self` in `trusted`
-(`ansible/tasks/mke-open-ports-tasks.yml`) — otherwise it is `Ready` as a
-worker and still blocks manager traffic once promoted. Add them the same way
-the worker services were added, or include them in the payload up front for
-any machine intended for promotion.
 
 ### Does this replace the Ansible worker join?
 
@@ -294,16 +430,22 @@ firewall is opened. Two options:
   from the installer's `tasks/mke-open-ports-tasks.yml` — `public` zone for
   `mke_worker_internal`, `trusted` zone plus a trusted loopback interface
   for `mke_worker_self`. `firewall-cmd --permanent` followed by
-  `firewall-cmd --reload` takes effect immediately; no reboot.
+  `firewall-cmd --reload` takes effect immediately; no reboot. This is the
+  cloud-init form. In a kickstart `%post`, use `firewall-offline-cmd` with the
+  same options and no reload (see the kickstart example above).
 - Disable firewalld, where a perimeter firewall already restricts the
   equivalent ports. This is the no-touch equivalent of the installer's
   `disable_firewalld` variable. That variable's value for the cluster has no
-  effect here — the installer never runs on this machine. In a kickstart
-  `%post`, or a cloud-init `runcmd`:
+  effect here — the installer never runs on this machine. In a cloud-init
+  `runcmd`:
 
   ```
   systemctl disable --now firewalld
   ```
+
+  In a kickstart `%post`, run `systemctl disable firewalld` without `--now`.
+  No daemon runs there, and `systemctl ... --now` exits with an error when
+  systemd does not run.
 
   Nothing pulls firewalld in with `Wants=`, so `disable` is enough; use
   `mask` only to prevent a later `systemctl start`.
@@ -396,8 +538,10 @@ Notes:
   [Harden MKE 3 Kubernetes](harden-mke3-kubernetes.md).
 - **No reboot is required.** In a kickstart `%post` the mask and the sudo
   removal are written into the installed tree, so the machine's first boot is
-  already hardened. In cloud-init `runcmd`, `systemctl mask --now sshd` stops
-  the running daemon and installs the mask in the same call.
+  already hardened. Use `systemctl mask sshd.service sshd.socket` there,
+  without `--now`: no daemon runs in `%post`, and `--now` makes `systemctl`
+  exit with an error. In cloud-init `runcmd`, `systemctl mask --now sshd`
+  stops the running daemon and installs the mask in the same call.
 - **Run both in a single elevated context, sudo revocation first.** Masking
   sshd first drops an existing SSH session before the revocation can run;
   revoking sudo first is safe, because the shell is already root and losing

@@ -12,6 +12,8 @@
 #       nodes.conf has lines <name> <ip> <manager|worker>. The role manager opens the firewalld services of a manager.
 #       The node still joins as a worker. The operator promotes it after the join. The address may be "-" with KS_NETWORK=dhcp.
 #
+# This script is a convenience helper. It is not a fully supported piece of code.
+#
 # Settings of the kickstart file (environment):
 #   IMAGE_REF            required. OCI reference of the bootc-mke3 image, for example
 #                        registry.mirantis.com/bootc-mke3/r9.9-mcr29.9.2-mke3.9.9-bare:<build tag>
@@ -282,21 +284,10 @@ if [ "$mode" = install ]; then
   trap 'rm -rf "$WORK"' EXIT
   payload=post_install
 else
-  NODES_CONF="${1:?$USAGE}"
-  OUT="${2:?$USAGE}"
-  : "${SWARM_TOKEN:?set SWARM_TOKEN (the worker join token of the running cluster)}"
-  : "${SWARM_MANAGER:?set SWARM_MANAGER (<address of a manager>:2377)}"
-  [[ "$SWARM_TOKEN" =~ ^SWMTKN-1-[A-Za-z0-9-]+$ ]] || die "SWARM_TOKEN is not a swarm join token (SWMTKN-1-...)"
-  [[ "$SWARM_MANAGER" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || die "SWARM_MANAGER must be <address>:<port>, for example 10.0.0.10:2377"
-  gen_check_number "the port of SWARM_MANAGER" "${SWARM_MANAGER##*:}" 1 65535 || exit 1
-  case "$FIREWALLD" in on|off) ;; *) die "FIREWALLD must be on or off" ;; esac
-  case "$DISABLE_SSHD" in 0|1) ;; *) die "DISABLE_SSHD must be 0 or 1" ;; esac
-  umask 077
-  gen_parse_nodes day2
+  gen_day2_init "$USAGE" "${1:-}" "${2:-}" || exit 1
   if [ "$KS_NETWORK" = static ]; then
     for i in "${!names[@]}"; do [ "${ips[$i]}" != - ] || die "KS_NETWORK=static needs an address for ${names[$i]}. Use KS_NETWORK=dhcp for a node without an address."; done
   fi
-  mkdir -p "$OUT"
   payload=post_day2
 fi
 

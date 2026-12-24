@@ -9,6 +9,9 @@ Earlier versions had two more designs. In the push design, the bootstrap node ca
 > [!WARNING]
 > This feature is experimental and not secure. The user-data contains private keys and the MKE admin password. Use it only in a test network. Do not use it for production clusters. Its settings and files can change in a later release.
 
+> [!NOTE]
+> The scripts `no-ssh/gen-userdata.sh` and `no-ssh/gen-kickstart.sh` are convenience helpers. They are not a fully supported piece of code. You can write the provisioning input without them.
+
 firewalld stays on by default (see `FIREWALLD` in "Settings of the generator").
 
 ## Quick start
@@ -154,13 +157,15 @@ SWARM_TOKEN=<worker token> SWARM_MANAGER=<manager address>:2377 IMAGE_REF=<oci r
 
 Read the worker token as described in "Add a node after the install (day 2)". The kickstart file holds the token. Remove the file after the nodes join.
 
+For a node with the role `manager`, promote the node after it joins. See [Add a manager](../operations-guide/join-machines-no-touch.md#add-a-manager-join-then-promote).
+
 ## Files of the generator
 
 The generator is in the directory `no-ssh/` of this repository.
 
 | Path | Content |
 |---|---|
-| `no-ssh/gen-userdata.sh` | The generator for cloud-init. It writes the certificates and one cloud-config file for each node. |
+| `no-ssh/gen-userdata.sh` | The generator for cloud-init. It writes the certificates and one cloud-config file for each node. It also has a day-2 mode. |
 | `no-ssh/gen-kickstart.sh` | The generator for the ISO. It writes the certificates and one kickstart file for each node. It also has a day-2 mode. |
 | `no-ssh/lib-gen.sh` | The functions of both generators: certificates, input checks, firewalld rules. |
 | `no-ssh/nodes.conf.example` | An example of the node list. |
@@ -320,7 +325,19 @@ The endpoint is closed after the install, so a new node uses the no-touch join o
    curl -sk -H "Authorization: Bearer $TOKEN" https://<mke>/swarm | jq -r .JoinTokens.Worker
    ```
 
-2. Start the new node with this user-data. `SWARM_MANAGER` is the address of a manager with port 2377:
+2. Write the list of the new nodes, for example `nodes-day2.conf`. Each line is `<name> <ip> <manager|worker>`. The role `manager` opens the firewalld services of a manager. The node still joins as a worker, and you promote it after the join. The address has no use in this mode. Write `-` if you do not know it.
+
+3. Generate the user-data. `SWARM_MANAGER` is the address of a manager with port 2377:
+
+   ```sh
+   cd no-ssh
+   SWARM_TOKEN=<worker token> SWARM_MANAGER=<manager address>:2377 \
+     ./gen-userdata.sh day2 nodes-day2.conf out-day2/
+   ```
+
+   The directory `out-day2/` has one `<name>.cloud-config.yaml` for each node. Each file holds the token. Remove the files after the nodes join. The settings `FIREWALLD` (default `on`) and `DISABLE_SSHD` (default `1`) work as in the install.
+
+   Without the generator, start the node with this user-data. This example is for a worker:
 
    ```yaml
    #cloud-config
@@ -332,7 +349,9 @@ The endpoint is closed after the install, so a new node uses the no-touch join o
          SWARM_MANAGER=<manager address>:2377
    ```
 
-3. Let the new node reach port 2377 of the manager, and open the MKE worker ports between the nodes. For firewalld, use the `bootcmd` lines of `gen-userdata.sh`.
+4. Start each new node with its own file as user-data.
+5. Let the new node reach port 2377 of the manager, and open the MKE ports between the nodes. For a manager, see the ports for a promotion in the [port requirements](../operations-guide/join-machines-no-touch.md#port-requirements).
+6. For a node with the role `manager`, promote the node after it joins. See [Add a manager](../operations-guide/join-machines-no-touch.md#add-a-manager-join-then-promote).
 
 For the full procedure, see [Join machines with no-touch join](../operations-guide/join-machines-no-touch.md). For bare metal, see `docs/runbooks/swarm-worker-onboot-join.md` in `bootc-mirantis`. A token that the old user-data holds stays valid until someone rotates it. The rotation after a scale-out is not tested.
 

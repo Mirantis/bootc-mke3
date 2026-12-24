@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # POC (endpoint design): generate the certificates and one cloud-config file for each node.
+# This script is a convenience helper. It is not a fully supported piece of code.
 # Usage: MKE_URL=<url> gen-userdata.sh [-c <settings-file>] <nodes.conf> <output-dir>
 # nodes.conf: one line for each node: <name> <ip> <bootstrap|manager|worker>
 #   Each node needs its IPv4 address. The endpoint accepts a request only from that address.
+# Day 2: SWARM_TOKEN=<worker token> SWARM_MANAGER=<address:2377> gen-userdata.sh [-c <settings-file>] day2 <nodes.conf> <output-dir>
+#   One cloud-config file for each node that joins a running cluster with the no-touch join (swarm-join.service).
+#   It needs no MKE_URL, no certificates and no admin credentials.
+#   nodes.conf has lines <name> <ip> <manager|worker>. The role manager opens the firewalld services of a manager.
+#   The node still joins as a worker. The operator promotes it after the join.
+#   The address has no use in this mode, because the cloud gives the address. It may be "-".
 # Settings (environment, or a file with the option -c <file> or --config <file>):
 #   -c, --config  read settings from a file. Each line is NAME=value. Empty lines and lines that start with # are ignored.
 #                 The value can be in single or double quotes. The script does not run the file and does not expand the value.
@@ -35,11 +42,23 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib-gen.sh
 . "$HERE/lib-gen.sh"
-gen_args "$GEN_COMMON_SETTINGS USERDATA_WARN_BYTES" "$@"
+gen_args "$GEN_COMMON_SETTINGS SWARM_TOKEN SWARM_MANAGER USERDATA_WARN_BYTES" "$@"
 set -- ${GEN_ARGS[@]+"${GEN_ARGS[@]}"}
-gen_init "usage: MKE_URL=<url> $0 [-c <settings-file>] <nodes.conf> <output-dir>" "${1:-}" "${2:-}"
 USERDATA_WARN_BYTES="${USERDATA_WARN_BYTES:-16384}"
-gen_prepare
+USAGE="usage: MKE_URL=<url> $0 [-c <settings-file>] <nodes.conf> <output-dir>
+       SWARM_TOKEN=<token> SWARM_MANAGER=<address:2377> $0 [-c <settings-file>] day2 <nodes.conf> <output-dir>"
+mode=install
+if [ "${1:-}" = day2 ]; then mode=day2; shift; fi
+if [ "$mode" = install ]; then
+  gen_init "$USAGE" "${1:-}" "${2:-}"
+  gen_prepare
+else
+  FIREWALLD="${FIREWALLD:-on}"
+  DISABLE_SSHD="${DISABLE_SSHD:-1}"
+  gen_day2_init "$USAGE" "${1:-}" "${2:-}" || exit 1
+  WORK="$(mktemp -d)"
+  printf 'SWARM_TOKEN=%s\nSWARM_MANAGER=%s\n' "$SWARM_TOKEN" "$SWARM_MANAGER" > "$WORK/swarm-join.env"
+fi
 trap 'rm -rf "$WORK"' EXIT
 
 for i in "${!names[@]}"; do
@@ -48,9 +67,14 @@ for i in "${!names[@]}"; do
   {
     echo "#cloud-config"
     echo "write_files:"
-    while read -r path mode src; do
-      gen_entry "$path" "$mode" "$src"
-    done < <(gen_node_files "$i")
+    if [ "$mode" = install ]; then
+      while read -r path file_mode src; do
+        gen_entry "$path" "$file_mode" "$src"
+      done < <(gen_node_files "$i")
+    else
+      # The file is on tmpfs, so the token never reaches the disk of the node.
+      gen_entry /run/mke3/swarm-join.env 0600 "$WORK/swarm-join.env"
+    fi
     [ "$FIREWALLD" = off ] || { echo "bootcmd:"; gen_firewall_bootcmd "${roles[$i]}"; }
     run=()
     [ "$FIREWALLD" = on ] || run+=("systemctl disable --now firewalld")
@@ -66,4 +90,4 @@ for i in "${!names[@]}"; do
     echo "WARNING: $f is larger than $USERDATA_WARN_BYTES bytes. AWS EC2 refuses user-data above 16384 bytes. cloud-init reads gzip data, so you can compress the file (gzip -9 -n) and pass it with fileb://." >&2
   fi
 done
-gen_write_admin_creds
+[ "$mode" = day2 ] || gen_write_admin_creds
