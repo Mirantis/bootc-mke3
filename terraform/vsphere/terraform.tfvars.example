@@ -56,13 +56,15 @@ quantity_workers = 1
 cpu_count_managers = 4
 
 # RAM in MBs for managers
-memory_count_managers = 4096
+# The ISO installation needs at least 4096 MB. Use 8192 MB or more.
+memory_count_managers = 8192
 
 # Number of CPU for workers
 cpu_count_workers = 4
 
 # RAM in MBs for workers
-memory_count_workers = 4096
+# The ISO installation needs at least 4096 MB. Use 8192 MB or more.
+memory_count_workers = 8192
 
 # Manager root disk size in GBs
 manager_disk_size = 40
