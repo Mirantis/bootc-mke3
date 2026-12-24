@@ -56,13 +56,19 @@ quantity_workers = 1
 cpu_count_managers = 4
 
 # RAM in MBs for managers
-memory_count_managers = 4096
+# This value sizes the cloned VMs. The VM template needs its own RAM when you
+# install it from the ISO. See "Memory requirement" in
+# docs/installation-guide/iso-editions.md.
+memory_count_managers = 8192
 
 # Number of CPU for workers
 cpu_count_workers = 4
 
 # RAM in MBs for workers
-memory_count_workers = 4096
+# This value sizes the cloned VMs. The VM template needs its own RAM when you
+# install it from the ISO. See "Memory requirement" in
+# docs/installation-guide/iso-editions.md.
+memory_count_workers = 8192
 
 # Manager root disk size in GBs
 manager_disk_size = 40
