@@ -25,16 +25,18 @@ As `bootc-mke3` is based on Rocky Linux, it is using [Anaconda](https://anaconda
 
 The installer runs from the ISO. During the installation, it writes a copy of each image layer to a RAM-backed directory (`/var/tmp`). The largest layer of the `bootc-mke3` image is about 2.5 GB. The machine needs enough RAM for this copy.
 
-| Generic ISO | Minimum RAM | Recommended RAM |
+| Size of `/var/tmp` in the installer | Minimum RAM | Recommended RAM |
 |---|---|---|
-| Current | 4 GB | 8 GB |
-| Earlier (the installer limits `/var/tmp` to 20% of the RAM) | 13 GB | 16 GB |
+| About 70% of the RAM | 4 GB | 8 GB |
+| About 20% of the RAM | 13 GB | 16 GB |
+
+To find the row that applies to your ISO, boot the ISO without a kickstart file. Press `Ctrl+Alt+F2` to open a shell. Run `df -h /var/tmp`. Compare the `Size` column with the RAM of the machine. Reboot the machine before you install.
 
 - Mirantis tested the 4 GB minimum with the image `r9.9-mcr29.9.2-mke3.9.8-bare`. A later image with a larger layer can need more RAM.
 - The requirement applies only during the installation. After the installation, size the machine according to the [MKE hardware requirements](https://docs.mirantis.com/mke/3.9/common/mke-hw-reqs.html).
 - An installation with too little RAM fails with the error `write /var/tmp/container_images_<number>: no space left on device`. The message names a disk, but the cause is the RAM.
 
-To install an earlier ISO on a machine with less than 13 GB of RAM, add this section to the kickstart file. It raises the limit to 70% of the RAM. Mirantis tested it with 4 GB, 6 GB and 8 GB of RAM:
+To install an ISO with a `/var/tmp` size of about 20% of the RAM on a machine with less than 13 GB of RAM, add this section to the kickstart file. It raises the limit to 70% of the RAM. Mirantis tested it with 4 GB, 6 GB and 8 GB of RAM:
 
 ```
 %pre --interpreter=/bin/bash
