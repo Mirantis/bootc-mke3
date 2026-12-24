@@ -9,6 +9,14 @@ their versions come from, and how to verify the result. It does not cover
 [machine configuration runbook](../operations-guide/machine-config-operations.md) for
 `machine-config-controller`.
 
+> [!NOTE]
+> The [install without SSH](install-without-ssh.md#platform-controllers) installs the
+> same three controllers from the image, on the bootstrap manager. It uses no
+> Ansible and no `deploy_*` flag. To skip them, set `INSTALL_CONTROLLERS=false` in
+> `install.env` (see that page). The sections "In-image sources" and "Verify
+> controller pod images" below apply to both installs. The Ansible-only sections
+> are the overrides of `*_manifest` and the break-glass recovery.
+
 ## Requirements
 
 1. A cluster installed via the [installation runbook](install-bootc-mke3.md)
